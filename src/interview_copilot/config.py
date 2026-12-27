@@ -15,6 +15,7 @@ class AppConfig:
     """Validated runtime configuration."""
 
     log_level: str = "INFO"
+    candidate_profile_path: str | None = None
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen3:8b"
     ollama_timeout_seconds: float = 120.0
@@ -31,6 +32,7 @@ def load_config(environ: Mapping[str, str] | None = None) -> AppConfig:
     environment = os.environ if environ is None else environ
     config = AppConfig(
         log_level=environment.get("APP_LOG_LEVEL", "INFO").strip().upper(),
+        candidate_profile_path=environment.get("CANDIDATE_PROFILE_PATH", "").strip() or None,
         ollama_base_url=environment.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
         .strip()
         .rstrip("/"),

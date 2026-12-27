@@ -5,12 +5,18 @@ from collections.abc import AsyncIterator, Sequence
 
 import interview_copilot.main as main_module
 from interview_copilot.llm.client import ChatMessage, OllamaConnectionError
+from interview_copilot.llm.prompts import OUT_OF_SCOPE_NOTICE, SYSTEM_PROMPT
 from interview_copilot.main import main
 
 
 class StubOllamaClient:
-    def __init__(self, error: OllamaConnectionError | None = None) -> None:
+    def __init__(
+        self,
+        error: OllamaConnectionError | None = None,
+        chunks: Sequence[str] = ("Generated ", "answer"),
+    ) -> None:
         self.error = error
+        self.chunks = chunks
         self.verified = False
         self.messages: Sequence[ChatMessage] | None = None
 
@@ -27,8 +33,8 @@ class StubOllamaClient:
 
     async def stream_chat(self, messages: Sequence[ChatMessage]) -> AsyncIterator[str]:
         self.messages = messages
-        yield "Generated "
-        yield "answer"
+        for chunk in self.chunks:
+            yield chunk
 
 
 def replace_client(monkeypatch, client: StubOllamaClient) -> None:
@@ -53,10 +59,46 @@ def test_main_streams_answer_for_question(monkeypatch, capsys) -> None:
     assert main(["How would you debug a production issue?"]) == 0
 
     assert client.verified
-    assert client.messages == [
-        ChatMessage(role="user", content="How would you debug a production issue?")
-    ]
+    assert client.messages is not None
+    assert client.messages[0] == ChatMessage(role="system", content=SYSTEM_PROMPT)
+    assert client.messages[1].role == "user"
+    assert "No candidate profile provided." in client.messages[1].content
+    assert "How would you debug a production issue?" in client.messages[1].content
     assert capsys.readouterr().out == "Generated answer\n"
+
+
+def test_main_streams_exact_out_of_scope_notice(monkeypatch, capsys) -> None:
+    replace_client(monkeypatch, StubOllamaClient(chunks=(OUT_OF_SCOPE_NOTICE,)))
+
+    assert main(["Describe a project you delivered"]) == 0
+
+    assert capsys.readouterr().out == f"{OUT_OF_SCOPE_NOTICE}\n"
+
+
+def test_main_includes_configured_candidate_profile(monkeypatch, tmp_path, capsys) -> None:
+    profile_path = tmp_path / "profile.txt"
+    profile_path.write_text("Python and PostgreSQL experience", encoding="utf-8")
+    monkeypatch.setenv("CANDIDATE_PROFILE_PATH", str(profile_path))
+    client = StubOllamaClient()
+    replace_client(monkeypatch, client)
+
+    assert main(["Explain database indexing"]) == 0
+
+    assert client.messages is not None
+    assert "Python and PostgreSQL experience" in client.messages[1].content
+    assert capsys.readouterr().out == "Generated answer\n"
+
+
+def test_main_reports_unreadable_candidate_profile(monkeypatch, tmp_path, caplog) -> None:
+    caplog.set_level(logging.ERROR)
+    monkeypatch.setenv("CANDIDATE_PROFILE_PATH", str(tmp_path / "missing-profile.txt"))
+    client = StubOllamaClient()
+    replace_client(monkeypatch, client)
+
+    assert main(["Explain database indexing"]) == 2
+
+    assert not client.verified
+    assert "Could not read candidate profile file" in caplog.text
 
 
 def test_main_reports_ollama_errors(monkeypatch, caplog) -> None:
@@ -73,3 +115,8 @@ def test_main_reports_invalid_configuration(monkeypatch, caplog) -> None:
 
     assert main([]) == 2
     assert "APP_LOG_LEVEL" in caplog.text
+
+
+def test_experience_question_policy_is_in_system_prompt() -> None:
+    assert OUT_OF_SCOPE_NOTICE in SYSTEM_PROMPT
+    assert "exactly" in SYSTEM_PROMPT
