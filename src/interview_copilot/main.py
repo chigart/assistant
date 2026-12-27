@@ -11,8 +11,8 @@ logger = logging.getLogger(__name__)
 def main() -> int:
     """Validate startup configuration and initialize the application skeleton."""
 
-    config = load_config()
     try:
+        config = load_config()
         configure_logging(config)
     except ValueError as error:
         logger.error("Application startup failed: %s", error)

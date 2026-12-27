@@ -20,6 +20,13 @@ interview-copilot
 Set `APP_LOG_LEVEL` to `DEBUG`, `INFO` (the default), `WARNING`, `ERROR`, or
 `CRITICAL` to adjust logging.
 
+The LLM client uses a local Ollama server at `http://127.0.0.1:11434` and the
+`qwen3:8b` model by default. Set `OLLAMA_BASE_URL`, `OLLAMA_MODEL`,
+`OLLAMA_TIMEOUT_SECONDS`, `OLLAMA_NUM_CTX`, `OLLAMA_NUM_PREDICT`,
+`OLLAMA_TEMPERATURE`, `OLLAMA_TOP_P`, or `OLLAMA_THINK` in the environment to
+override its settings. Thinking is disabled by default for direct answer
+generation. The Ollama URL must resolve to a loopback address.
+
 ## Checks
 
 ```bash

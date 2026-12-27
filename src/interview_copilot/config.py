@@ -1,8 +1,11 @@
 """Application configuration and validation."""
 
+import ipaddress
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 SUPPORTED_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 
@@ -12,13 +15,35 @@ class AppConfig:
     """Validated runtime configuration."""
 
     log_level: str = "INFO"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "qwen3:8b"
+    ollama_timeout_seconds: float = 120.0
+    ollama_num_ctx: int = 4096
+    ollama_num_predict: int = 512
+    ollama_temperature: float = 0.3
+    ollama_top_p: float = 0.9
+    ollama_think: bool = False
 
 
 def load_config(environ: Mapping[str, str] | None = None) -> AppConfig:
     """Load configuration from environment variables."""
 
     environment = os.environ if environ is None else environ
-    return AppConfig(log_level=environment.get("APP_LOG_LEVEL", "INFO").strip().upper())
+    config = AppConfig(
+        log_level=environment.get("APP_LOG_LEVEL", "INFO").strip().upper(),
+        ollama_base_url=environment.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+        .strip()
+        .rstrip("/"),
+        ollama_model=environment.get("OLLAMA_MODEL", "qwen3:8b").strip(),
+        ollama_timeout_seconds=_read_float(environment, "OLLAMA_TIMEOUT_SECONDS", 120.0),
+        ollama_num_ctx=_read_int(environment, "OLLAMA_NUM_CTX", 4096),
+        ollama_num_predict=_read_int(environment, "OLLAMA_NUM_PREDICT", 512),
+        ollama_temperature=_read_float(environment, "OLLAMA_TEMPERATURE", 0.3),
+        ollama_top_p=_read_float(environment, "OLLAMA_TOP_P", 0.9),
+        ollama_think=_read_bool(environment, "OLLAMA_THINK", False),
+    )
+    validate_config(config)
+    return config
 
 
 def validate_config(config: AppConfig) -> None:
@@ -27,3 +52,68 @@ def validate_config(config: AppConfig) -> None:
     if config.log_level not in SUPPORTED_LOG_LEVELS:
         supported_levels = ", ".join(sorted(SUPPORTED_LOG_LEVELS))
         raise ValueError(f"APP_LOG_LEVEL must be one of: {supported_levels}")
+
+    _validate_ollama_url(config.ollama_base_url)
+    if not config.ollama_model:
+        raise ValueError("OLLAMA_MODEL must not be empty")
+    if not math.isfinite(config.ollama_timeout_seconds) or config.ollama_timeout_seconds <= 0:
+        raise ValueError("OLLAMA_TIMEOUT_SECONDS must be a finite number greater than zero")
+    if config.ollama_num_ctx <= 0:
+        raise ValueError("OLLAMA_NUM_CTX must be greater than zero")
+    if config.ollama_num_predict <= 0:
+        raise ValueError("OLLAMA_NUM_PREDICT must be greater than zero")
+    if not math.isfinite(config.ollama_temperature) or not 0 <= config.ollama_temperature <= 2:
+        raise ValueError("OLLAMA_TEMPERATURE must be between 0 and 2")
+    if not math.isfinite(config.ollama_top_p) or not 0 < config.ollama_top_p <= 1:
+        raise ValueError("OLLAMA_TOP_P must be greater than zero and at most 1")
+
+
+def _read_int(environment: Mapping[str, str], name: str, default: int) -> int:
+    try:
+        return int(environment.get(name, str(default)))
+    except ValueError as error:
+        raise ValueError(f"{name} must be an integer") from error
+
+
+def _read_float(environment: Mapping[str, str], name: str, default: float) -> float:
+    try:
+        return float(environment.get(name, str(default)))
+    except ValueError as error:
+        raise ValueError(f"{name} must be a number") from error
+
+
+def _read_bool(environment: Mapping[str, str], name: str, default: bool) -> bool:
+    value = environment.get(name, str(default)).strip().lower()
+    if value not in {"true", "false"}:
+        raise ValueError(f"{name} must be 'true' or 'false'")
+    return value == "true"
+
+
+def _validate_ollama_url(url: str) -> None:
+    try:
+        parsed = urlsplit(url)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError as error:
+        raise ValueError("OLLAMA_BASE_URL must be a valid loopback HTTP URL") from error
+
+    is_loopback = hostname == "localhost"
+    if hostname is not None and not is_loopback:
+        try:
+            is_loopback = ipaddress.ip_address(hostname).is_loopback
+        except ValueError:
+            is_loopback = False
+
+    if (
+        parsed.scheme != "http"
+        or not is_loopback
+        or port == 0
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(
+            "OLLAMA_BASE_URL must be a loopback HTTP URL without a path or credentials"
+        )
