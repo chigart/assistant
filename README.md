@@ -42,6 +42,10 @@ is selected automatically; set `AUDIO_SOURCE` to the exact output node name
 when there are multiple outputs. The application fails rather than falling
 back to a microphone or other audio input.
 
+`--capture` also runs Silero VAD on the captured chunks and logs completed
+segment start, end, and duration. It requires `SILERO_VAD_MODEL_PATH`; segment
+audio is not saved or transcribed.
+
 The audio VAD component uses Silero's ONNX model with ONNX Runtime on CPU.
 Download the model from the
 [official Silero VAD repository](https://github.com/snakers4/silero-vad), then

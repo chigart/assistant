@@ -119,7 +119,7 @@ class VoiceActivityDetector:
             {
                 "input": model_input,
                 "state": self._state,
-                "sr": np.array([SAMPLE_RATE_HZ], dtype=np.int64),
+                "sr": np.array(SAMPLE_RATE_HZ, dtype=np.int64),
             },
         )
         probability = float(np.asarray(outputs[0]).reshape(-1)[0])

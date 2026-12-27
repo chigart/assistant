@@ -12,7 +12,7 @@ from interview_copilot.audio.capture import (
     AudioCapture,
     AudioCaptureError,
 )
-from interview_copilot.audio.vad import VoiceActivityDetector
+from interview_copilot.audio.vad import SpeechSegment, VoiceActivityDetector
 from interview_copilot.candidate_profile import (
     candidate_profile_max_bytes,
     load_candidate_profile,
@@ -38,7 +38,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--capture",
         action="store_true",
-        help="Continuously capture system audio from a PipeWire monitor source.",
+        help="Capture system audio and report completed speech segments.",
     )
     parser.add_argument(
         "--check-vad",
@@ -63,7 +63,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             load_capture_config() if arguments.capture or arguments.check_vad else load_config()
         )
         configure_logging(config)
-        vad_config = load_vad_config() if arguments.check_vad else None
+        vad_config = load_vad_config() if arguments.capture or arguments.check_vad else None
         candidate_profile = (
             load_candidate_profile(
                 config.candidate_profile_path,
@@ -80,11 +80,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     try:
-        if vad_config is not None:
+        if arguments.check_vad:
+            assert vad_config is not None
             _check_vad(vad_config)
             return 0
         if arguments.capture:
-            asyncio.run(_capture(config))
+            assert vad_config is not None
+            asyncio.run(_capture(config, vad_config))
             return 0
         return asyncio.run(_run(config, arguments.question, candidate_profile))
     except AudioCaptureError as error:
@@ -93,10 +95,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except OllamaError as error:
         logger.error("Ollama operation failed: %s", error)
         return 1
-    except (FileNotFoundError, RuntimeError) as error:
-        if not arguments.check_vad:
+    except (OSError, RuntimeError, ValueError) as error:
+        if not (arguments.check_vad or arguments.capture):
             raise
-        logger.error("Silero VAD check failed: %s", error)
+        logger.error("Silero VAD operation failed: %s", error)
         return 1
     except KeyboardInterrupt:
         if arguments.capture:
@@ -105,13 +107,41 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise
 
 
-async def _capture(config: AppConfig) -> None:
+async def _capture(config: AppConfig, vad_config: VadConfig) -> None:
     capture = AudioCapture(source_name=config.audio_source)
+    detector = VoiceActivityDetector(vad_config)
     chunk_count = 0
-    async for _ in capture.stream_chunks():
-        chunk_count += 1
-        if chunk_count % 100 == 0:
-            logger.debug("Captured %d system-audio chunks.", chunk_count)
+    try:
+        async for chunk in capture.stream_chunks():
+            chunk_count += 1
+            if chunk_count % 100 == 0:
+                logger.debug("Captured %d system-audio chunks.", chunk_count)
+            for segment in await _feed_vad(detector, chunk):
+                _report_speech_segment(segment)
+    finally:
+        for segment in await asyncio.to_thread(detector.finish):
+            _report_speech_segment(segment)
+
+
+async def _feed_vad(
+    detector: VoiceActivityDetector,
+    chunk: bytes,
+) -> tuple[SpeechSegment, ...]:
+    feed_task = asyncio.create_task(asyncio.to_thread(detector.feed, chunk))
+    try:
+        return await asyncio.shield(feed_task)
+    except asyncio.CancelledError:
+        await feed_task
+        raise
+
+
+def _report_speech_segment(segment: SpeechSegment) -> None:
+    logger.info(
+        "Detected speech segment from %.2fs to %.2fs (%.2fs).",
+        segment.start_sample / SAMPLE_RATE_HZ,
+        segment.end_sample / SAMPLE_RATE_HZ,
+        segment.duration_seconds,
+    )
 
 
 def _check_vad(config: VadConfig) -> None:

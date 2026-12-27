@@ -79,6 +79,8 @@ def test_vad_preserves_audio_across_chunk_boundaries_and_model_context(
     assert segments == (SpeechSegment(0, 3_200, pcm),)
     assert len(session.inputs) == 7
     assert session.inputs[0]["input"].shape == (1, 576)
+    assert session.inputs[0]["sr"].shape == ()
+    assert session.inputs[0]["sr"].item() == 16_000
     assert np.count_nonzero(session.inputs[0]["input"][:, :64]) == 0
     assert np.allclose(session.inputs[1]["input"][:, :64], 0.5)
     assert np.all(session.inputs[1]["state"] == 1)
