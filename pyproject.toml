@@ -24,6 +24,7 @@ dev = [
 
 [project.scripts]
 interview-copilot = "interview_copilot.main:main"
+interview-copilot-benchmark-transcriber = "interview_copilot.audio.transcriber_benchmark:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

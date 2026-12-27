@@ -42,6 +42,16 @@ class VadConfig:
     max_segment_duration_ms: int = 30_000
 
 
+@dataclass(frozen=True)
+class TranscriberConfig:
+    """Settings for local whisper.cpp inference."""
+
+    executable: str = "whisper-cli"
+    base_model_path: str | None = None
+    small_model_path: str | None = None
+    timeout_seconds: float = 120.0
+
+
 def load_config(environ: Mapping[str, str] | None = None) -> AppConfig:
     """Load configuration from environment variables."""
 
@@ -78,6 +88,20 @@ def load_vad_config(environ: Mapping[str, str] | None = None) -> VadConfig:
         max_segment_duration_ms=_read_int(environment, "SILERO_VAD_MAX_SEGMENT_MS", 30_000),
     )
     validate_vad_config(config)
+    return config
+
+
+def load_transcriber_config(environ: Mapping[str, str] | None = None) -> TranscriberConfig:
+    """Load and validate settings required for local whisper.cpp transcription."""
+
+    environment = _resolve_environment(environ)
+    config = TranscriberConfig(
+        executable=environment.get("WHISPER_CPP_EXECUTABLE", "whisper-cli").strip(),
+        base_model_path=environment.get("WHISPER_BASE_MODEL_PATH", "").strip() or None,
+        small_model_path=environment.get("WHISPER_SMALL_MODEL_PATH", "").strip() or None,
+        timeout_seconds=_read_float(environment, "WHISPER_TIMEOUT_SECONDS", 120.0),
+    )
+    validate_transcriber_config(config)
     return config
 
 
@@ -148,6 +172,19 @@ def validate_vad_config(config: VadConfig) -> None:
             "SILERO_VAD_SPEECH_PAD_MS, cover one 32 ms inference frame plus padding, "
             "and be at most 300000"
         )
+
+
+def validate_transcriber_config(config: TranscriberConfig) -> None:
+    """Raise a descriptive error when whisper.cpp settings are unsupported."""
+
+    if not config.executable.strip():
+        raise ValueError("WHISPER_CPP_EXECUTABLE must not be empty")
+    if not config.base_model_path or not config.base_model_path.strip():
+        raise ValueError("WHISPER_BASE_MODEL_PATH must identify a local model file")
+    if config.small_model_path is not None and not config.small_model_path.strip():
+        raise ValueError("WHISPER_SMALL_MODEL_PATH must identify a local model file")
+    if not math.isfinite(config.timeout_seconds) or config.timeout_seconds <= 0:
+        raise ValueError("WHISPER_TIMEOUT_SECONDS must be a finite number greater than zero")
 
 
 def _validate_log_level(log_level: str) -> None:

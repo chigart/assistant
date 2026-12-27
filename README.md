@@ -65,6 +65,36 @@ Ollama. It verifies model loading and inference, not speech-detection quality.
 Set `SILERO_VAD_MODEL_PATH` in `.env` to the actual local `.onnx` file before
 running the check.
 
+## Speech transcription
+
+Phase 6 provides a standalone whisper.cpp transcriber for VAD speech segments.
+It uses the local `whisper-cli` executable and does not download binaries or
+models automatically. Build whisper.cpp and download its English models:
+
+```bash
+git clone https://github.com/ggml-org/whisper.cpp.git
+cd whisper.cpp
+cmake -B build
+cmake --build build -j --config Release
+sh ./models/download-ggml-model.sh base.en
+sh ./models/download-ggml-model.sh small.en
+```
+
+Set `WHISPER_CPP_EXECUTABLE`, `WHISPER_BASE_MODEL_PATH`, and
+`WHISPER_SMALL_MODEL_PATH` in `.env` to the CLI and local model paths.
+`WHISPER_TIMEOUT_SECONDS` sets the per-segment process timeout. Transcription
+expects uncompressed 16 kHz mono 16-bit PCM audio; temporary WAV and JSON files
+are removed after each run.
+
+Compare `base.en` and `small.en` on the same WAV file with the opt-in benchmark:
+
+```bash
+interview-copilot-benchmark-transcriber path/to/16khz-mono.wav
+```
+
+The benchmark prints both elapsed times and timestamped transcripts to stdout.
+The live capture/VAD pipeline is not connected to transcription yet.
+
 Set `APP_LOG_LEVEL` to `DEBUG`, `INFO` (the default), `WARNING`, `ERROR`, or
 `CRITICAL` to adjust logging.
 

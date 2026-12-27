@@ -2,11 +2,14 @@ import pytest
 
 from interview_copilot.config import (
     AppConfig,
+    TranscriberConfig,
     VadConfig,
     load_capture_config,
     load_config,
+    load_transcriber_config,
     load_vad_config,
     validate_config,
+    validate_transcriber_config,
     validate_vad_config,
 )
 
@@ -95,6 +98,48 @@ def test_load_vad_config_reads_dotenv_and_prefers_exported_values(
 def test_load_vad_config_requires_local_model_path() -> None:
     with pytest.raises(ValueError, match="SILERO_VAD_MODEL_PATH"):
         load_vad_config({})
+
+
+def test_load_transcriber_config_reads_model_paths_and_defaults() -> None:
+    config = load_transcriber_config(
+        {
+            "WHISPER_BASE_MODEL_PATH": " /models/ggml-base.en.bin ",
+            "WHISPER_SMALL_MODEL_PATH": "/models/ggml-small.en.bin",
+        }
+    )
+
+    assert config.executable == "whisper-cli"
+    assert config.base_model_path == "/models/ggml-base.en.bin"
+    assert config.small_model_path == "/models/ggml-small.en.bin"
+    assert config.timeout_seconds == 120
+
+
+def test_load_transcriber_config_requires_base_model_path() -> None:
+    with pytest.raises(ValueError, match="WHISPER_BASE_MODEL_PATH"):
+        load_transcriber_config({})
+
+
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        (TranscriberConfig(executable="", base_model_path="model.bin"), "WHISPER_CPP_EXECUTABLE"),
+        (TranscriberConfig(base_model_path=""), "WHISPER_BASE_MODEL_PATH"),
+        (
+            TranscriberConfig(base_model_path="model.bin", small_model_path=" "),
+            "WHISPER_SMALL_MODEL_PATH",
+        ),
+        (
+            TranscriberConfig(base_model_path="model.bin", timeout_seconds=0),
+            "WHISPER_TIMEOUT_SECONDS",
+        ),
+    ],
+)
+def test_validate_transcriber_config_rejects_unsupported_settings(
+    config: TranscriberConfig,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        validate_transcriber_config(config)
 
 
 @pytest.mark.parametrize(
