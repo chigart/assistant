@@ -24,6 +24,20 @@ available. Pass a question to stream a generated answer:
 interview-copilot "How would you debug a production issue?"
 ```
 
+On a PipeWire system, capture system audio continuously without using a
+microphone:
+
+```bash
+interview-copilot --capture
+```
+
+Capture requires the `pw-cli` and `pw-record` utilities and an available
+PipeWire output sink. The output's monitor is captured directly; a separate
+`.monitor` source node is not required. If exactly one output is available it
+is selected automatically; set `AUDIO_SOURCE` to the exact output node name
+when there are multiple outputs. The application fails rather than falling
+back to a microphone or other audio input.
+
 Set `APP_LOG_LEVEL` to `DEBUG`, `INFO` (the default), `WARNING`, `ERROR`, or
 `CRITICAL` to adjust logging.
 

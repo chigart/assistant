@@ -9,6 +9,14 @@ from interview_copilot.llm.prompts import OUT_OF_SCOPE_NOTICE, SYSTEM_PROMPT
 from interview_copilot.main import main
 
 
+class StubAudioCapture:
+    def __init__(self, source_name: str | None = None) -> None:
+        self.source_name = source_name
+
+    async def stream_chunks(self):
+        yield b"pcm"
+
+
 class StubOllamaClient:
     def __init__(
         self,
@@ -50,6 +58,16 @@ def test_main_verifies_model_without_question(monkeypatch, caplog) -> None:
     assert main([]) == 0
     assert client.verified
     assert "is available" in caplog.text
+
+
+def test_main_capture_mode_does_not_start_ollama(monkeypatch) -> None:
+    monkeypatch.setenv("AUDIO_SOURCE", "speakers.monitor")
+    monkeypatch.setattr(main_module, "AudioCapture", StubAudioCapture)
+    client = StubOllamaClient()
+    replace_client(monkeypatch, client)
+
+    assert main(["--capture"]) == 0
+    assert not client.verified
 
 
 def test_main_streams_answer_for_question(monkeypatch, capsys) -> None:

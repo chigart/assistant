@@ -37,6 +37,11 @@ def test_load_config_reads_ollama_settings() -> None:
     assert config.ollama_think is True
 
 
+def test_load_config_reads_audio_source() -> None:
+    assert load_config({"AUDIO_SOURCE": " speakers.monitor "}).audio_source == "speakers.monitor"
+    assert load_config({}).audio_source is None
+
+
 def test_load_config_leaves_candidate_profile_unset_by_default() -> None:
     assert load_config({}).candidate_profile_path is None
 
