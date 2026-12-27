@@ -2,7 +2,7 @@
 
 ## 1. Technology Stack
 
-- **Language:** Python 3.12+
+- **Language:** Python 3.14
 - **Audio capture:** PipeWire / PulseAudio (`parec`)
 - **Audio processing:** NumPy
 - **Voice Activity Detection:** Silero VAD
