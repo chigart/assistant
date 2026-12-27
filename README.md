@@ -9,7 +9,11 @@ python3.14 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
+cp .env.example .env
 ```
+
+Edit `.env` with local settings. It is loaded from the working directory;
+variables exported in the shell take precedence.
 
 ## Run
 
@@ -37,6 +41,25 @@ PipeWire output sink. The output's monitor is captured directly; a separate
 is selected automatically; set `AUDIO_SOURCE` to the exact output node name
 when there are multiple outputs. The application fails rather than falling
 back to a microphone or other audio input.
+
+The audio VAD component uses Silero's ONNX model with ONNX Runtime on CPU.
+Download the model from the
+[official Silero VAD repository](https://github.com/snakers4/silero-vad), then
+set `SILERO_VAD_MODEL_PATH` to its local path. Model files are not downloaded
+automatically. `SILERO_VAD_THRESHOLD`, `SILERO_VAD_MIN_SPEECH_MS`,
+`SILERO_VAD_MIN_SILENCE_MS`, `SILERO_VAD_SPEECH_PAD_MS`, and
+`SILERO_VAD_MAX_SEGMENT_MS` configure detection and segment bounds.
+
+To check that the model loads and processes audio, export its path and run:
+
+```bash
+interview-copilot --check-vad
+```
+
+This runs a one-second silence check without opening PipeWire or contacting
+Ollama. It verifies model loading and inference, not speech-detection quality.
+Set `SILERO_VAD_MODEL_PATH` in `.env` to the actual local `.onnx` file before
+running the check.
 
 Set `APP_LOG_LEVEL` to `DEBUG`, `INFO` (the default), `WARNING`, `ERROR`, or
 `CRITICAL` to adjust logging.
