@@ -5,7 +5,10 @@ import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlsplit
+
+from dotenv import dotenv_values
 
 SUPPORTED_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 
@@ -27,10 +30,22 @@ class AppConfig:
     ollama_think: bool = False
 
 
+@dataclass(frozen=True)
+class VadConfig:
+    """Validated settings for local Silero VAD inference."""
+
+    model_path: str | None = None
+    threshold: float = 0.5
+    min_speech_duration_ms: int = 250
+    min_silence_duration_ms: int = 300
+    speech_pad_ms: int = 100
+    max_segment_duration_ms: int = 30_000
+
+
 def load_config(environ: Mapping[str, str] | None = None) -> AppConfig:
     """Load configuration from environment variables."""
 
-    environment = os.environ if environ is None else environ
+    environment = _resolve_environment(environ)
     config = AppConfig(
         log_level=environment.get("APP_LOG_LEVEL", "INFO").strip().upper(),
         candidate_profile_path=environment.get("CANDIDATE_PROFILE_PATH", "").strip() or None,
@@ -50,10 +65,26 @@ def load_config(environ: Mapping[str, str] | None = None) -> AppConfig:
     return config
 
 
+def load_vad_config(environ: Mapping[str, str] | None = None) -> VadConfig:
+    """Load and validate settings required for Silero VAD."""
+
+    environment = _resolve_environment(environ)
+    config = VadConfig(
+        model_path=environment.get("SILERO_VAD_MODEL_PATH", "").strip() or None,
+        threshold=_read_float(environment, "SILERO_VAD_THRESHOLD", 0.5),
+        min_speech_duration_ms=_read_int(environment, "SILERO_VAD_MIN_SPEECH_MS", 250),
+        min_silence_duration_ms=_read_int(environment, "SILERO_VAD_MIN_SILENCE_MS", 300),
+        speech_pad_ms=_read_int(environment, "SILERO_VAD_SPEECH_PAD_MS", 100),
+        max_segment_duration_ms=_read_int(environment, "SILERO_VAD_MAX_SEGMENT_MS", 30_000),
+    )
+    validate_vad_config(config)
+    return config
+
+
 def load_capture_config(environ: Mapping[str, str] | None = None) -> AppConfig:
     """Load only settings required for system audio capture."""
 
-    environment = os.environ if environ is None else environ
+    environment = _resolve_environment(environ)
     config = AppConfig(
         log_level=environment.get("APP_LOG_LEVEL", "INFO").strip().upper(),
         audio_source=environment.get("AUDIO_SOURCE", "").strip() or None,
@@ -79,6 +110,44 @@ def validate_config(config: AppConfig) -> None:
         raise ValueError("OLLAMA_TEMPERATURE must be between 0 and 2")
     if not math.isfinite(config.ollama_top_p) or not 0 < config.ollama_top_p <= 1:
         raise ValueError("OLLAMA_TOP_P must be greater than zero and at most 1")
+
+
+def _resolve_environment(environ: Mapping[str, str] | None) -> Mapping[str, str]:
+    if environ is not None:
+        return environ
+
+    dotenv_environment: dict[str, str] = {
+        name: value
+        for name, value in dotenv_values(Path.cwd() / ".env").items()
+        if value is not None
+    }
+    dotenv_environment.update(os.environ)
+    return dotenv_environment
+
+
+def validate_vad_config(config: VadConfig) -> None:
+    """Raise a descriptive error when VAD settings are unsupported."""
+
+    if not config.model_path or not config.model_path.strip():
+        raise ValueError("SILERO_VAD_MODEL_PATH must identify a local ONNX model file")
+    if not math.isfinite(config.threshold) or not 0 < config.threshold <= 1:
+        raise ValueError("SILERO_VAD_THRESHOLD must be greater than zero and at most 1")
+    if config.min_speech_duration_ms <= 0:
+        raise ValueError("SILERO_VAD_MIN_SPEECH_MS must be greater than zero")
+    if config.min_silence_duration_ms <= 0:
+        raise ValueError("SILERO_VAD_MIN_SILENCE_MS must be greater than zero")
+    if not 0 <= config.speech_pad_ms <= 5_000:
+        raise ValueError("SILERO_VAD_SPEECH_PAD_MS must be between 0 and 5000")
+    if (
+        config.max_segment_duration_ms <= config.min_speech_duration_ms + config.speech_pad_ms
+        or config.max_segment_duration_ms < 32 + config.speech_pad_ms
+        or config.max_segment_duration_ms > 300_000
+    ):
+        raise ValueError(
+            "SILERO_VAD_MAX_SEGMENT_MS must exceed SILERO_VAD_MIN_SPEECH_MS plus "
+            "SILERO_VAD_SPEECH_PAD_MS, cover one 32 ms inference frame plus padding, "
+            "and be at most 300000"
+        )
 
 
 def _validate_log_level(log_level: str) -> None:

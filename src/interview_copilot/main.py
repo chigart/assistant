@@ -6,12 +6,24 @@ import logging
 import sys
 from collections.abc import Sequence
 
-from interview_copilot.audio.capture import AudioCapture, AudioCaptureError
+from interview_copilot.audio.capture import (
+    SAMPLE_RATE_HZ,
+    SAMPLE_WIDTH_BYTES,
+    AudioCapture,
+    AudioCaptureError,
+)
+from interview_copilot.audio.vad import SpeechSegment, VoiceActivityDetector
 from interview_copilot.candidate_profile import (
     candidate_profile_max_bytes,
     load_candidate_profile,
 )
-from interview_copilot.config import AppConfig, load_capture_config, load_config
+from interview_copilot.config import (
+    AppConfig,
+    VadConfig,
+    load_capture_config,
+    load_config,
+    load_vad_config,
+)
 from interview_copilot.llm.client import OllamaClient, OllamaError
 from interview_copilot.llm.generator import AnswerGenerator
 from interview_copilot.logging_config import configure_logging
@@ -20,13 +32,18 @@ logger = logging.getLogger(__name__)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Verify Ollama, capture system audio, or stream an answer to a question."""
+    """Verify local models, capture audio, or stream an answer to a question."""
 
     parser = argparse.ArgumentParser(description="Generate an answer with local Ollama.")
     parser.add_argument(
         "--capture",
         action="store_true",
-        help="Continuously capture system audio from a PipeWire monitor source.",
+        help="Capture system audio and report completed speech segments.",
+    )
+    parser.add_argument(
+        "--check-vad",
+        action="store_true",
+        help="Load the configured Silero model and verify it processes silence.",
     )
     parser.add_argument(
         "question",
@@ -34,14 +51,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Question to answer using the configured model.",
     )
     arguments = parser.parse_args(argv)
-    if arguments.capture and arguments.question is not None:
-        parser.error("--capture cannot be used with a question")
+    if arguments.capture and arguments.check_vad:
+        parser.error("--capture and --check-vad cannot be used together")
+    if (arguments.capture or arguments.check_vad) and arguments.question is not None:
+        parser.error("--capture and --check-vad cannot be used with a question")
     if arguments.question is not None and not arguments.question.strip():
         parser.error("question must not be empty")
 
     try:
-        config = load_capture_config() if arguments.capture else load_config()
+        config = (
+            load_capture_config() if arguments.capture or arguments.check_vad else load_config()
+        )
         configure_logging(config)
+        vad_config = load_vad_config() if arguments.capture or arguments.check_vad else None
         candidate_profile = (
             load_candidate_profile(
                 config.candidate_profile_path,
@@ -58,8 +80,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     try:
+        if arguments.check_vad:
+            assert vad_config is not None
+            _check_vad(vad_config)
+            return 0
         if arguments.capture:
-            asyncio.run(_capture(config))
+            assert vad_config is not None
+            asyncio.run(_capture(config, vad_config))
             return 0
         return asyncio.run(_run(config, arguments.question, candidate_profile))
     except AudioCaptureError as error:
@@ -68,6 +95,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     except OllamaError as error:
         logger.error("Ollama operation failed: %s", error)
         return 1
+    except (OSError, RuntimeError, ValueError) as error:
+        if not (arguments.check_vad or arguments.capture):
+            raise
+        logger.error("Silero VAD operation failed: %s", error)
+        return 1
     except KeyboardInterrupt:
         if arguments.capture:
             logger.info("Audio capture stopped.")
@@ -75,13 +107,50 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise
 
 
-async def _capture(config: AppConfig) -> None:
+async def _capture(config: AppConfig, vad_config: VadConfig) -> None:
     capture = AudioCapture(source_name=config.audio_source)
+    detector = VoiceActivityDetector(vad_config)
     chunk_count = 0
-    async for _ in capture.stream_chunks():
-        chunk_count += 1
-        if chunk_count % 100 == 0:
-            logger.debug("Captured %d system-audio chunks.", chunk_count)
+    try:
+        async for chunk in capture.stream_chunks():
+            chunk_count += 1
+            if chunk_count % 100 == 0:
+                logger.debug("Captured %d system-audio chunks.", chunk_count)
+            for segment in await _feed_vad(detector, chunk):
+                _report_speech_segment(segment)
+    finally:
+        for segment in await asyncio.to_thread(detector.finish):
+            _report_speech_segment(segment)
+
+
+async def _feed_vad(
+    detector: VoiceActivityDetector,
+    chunk: bytes,
+) -> tuple[SpeechSegment, ...]:
+    feed_task = asyncio.create_task(asyncio.to_thread(detector.feed, chunk))
+    try:
+        return await asyncio.shield(feed_task)
+    except asyncio.CancelledError:
+        await feed_task
+        raise
+
+
+def _report_speech_segment(segment: SpeechSegment) -> None:
+    logger.info(
+        "Detected speech segment from %.2fs to %.2fs (%.2fs).",
+        segment.start_sample / SAMPLE_RATE_HZ,
+        segment.end_sample / SAMPLE_RATE_HZ,
+        segment.duration_seconds,
+    )
+
+
+def _check_vad(config: VadConfig) -> None:
+    detector = VoiceActivityDetector(config)
+    segments = detector.feed(bytes(SAMPLE_RATE_HZ * SAMPLE_WIDTH_BYTES))
+    segments += detector.finish()
+    if segments:
+        raise RuntimeError("The VAD classified the silence check as speech")
+    logger.info("Silero VAD model loaded and passed a 1-second silence check.")
 
 
 async def _run(

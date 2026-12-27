@@ -2,9 +2,12 @@ import pytest
 
 from interview_copilot.config import (
     AppConfig,
+    VadConfig,
     load_capture_config,
     load_config,
+    load_vad_config,
     validate_config,
+    validate_vad_config,
 )
 
 
@@ -58,6 +61,74 @@ def test_load_capture_config_ignores_ollama_settings() -> None:
     )
 
     assert config.audio_source == "speakers"
+
+
+def test_load_vad_config_reads_local_model_and_defaults() -> None:
+    config = load_vad_config({"SILERO_VAD_MODEL_PATH": "  /models/silero.onnx  "})
+
+    assert config.model_path == "/models/silero.onnx"
+    assert config.threshold == 0.5
+    assert config.min_speech_duration_ms == 250
+    assert config.min_silence_duration_ms == 300
+    assert config.speech_pad_ms == 100
+    assert config.max_segment_duration_ms == 30_000
+
+
+def test_load_vad_config_reads_dotenv_and_prefers_exported_values(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    (tmp_path / ".env").write_text(
+        "SILERO_VAD_MODEL_PATH=/models/from-file.onnx\nSILERO_VAD_THRESHOLD=0.6\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SILERO_VAD_MODEL_PATH", raising=False)
+    monkeypatch.setenv("SILERO_VAD_THRESHOLD", "0.7")
+
+    config = load_vad_config()
+
+    assert config.model_path == "/models/from-file.onnx"
+    assert config.threshold == 0.7
+
+
+def test_load_vad_config_requires_local_model_path() -> None:
+    with pytest.raises(ValueError, match="SILERO_VAD_MODEL_PATH"):
+        load_vad_config({})
+
+
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        (VadConfig(model_path="model.onnx", threshold=0), "SILERO_VAD_THRESHOLD"),
+        (VadConfig(model_path="model.onnx", min_speech_duration_ms=0), "MIN_SPEECH"),
+        (VadConfig(model_path="model.onnx", min_silence_duration_ms=0), "MIN_SILENCE"),
+        (VadConfig(model_path="model.onnx", speech_pad_ms=5_001), "SPEECH_PAD"),
+        (
+            VadConfig(model_path="model.onnx", min_speech_duration_ms=30_000),
+            "MAX_SEGMENT",
+        ),
+        (
+            VadConfig(model_path="model.onnx", max_segment_duration_ms=300_001),
+            "MAX_SEGMENT",
+        ),
+        (
+            VadConfig(
+                model_path="model.onnx",
+                min_speech_duration_ms=1,
+                speech_pad_ms=0,
+                max_segment_duration_ms=31,
+            ),
+            "MAX_SEGMENT",
+        ),
+    ],
+)
+def test_validate_vad_config_rejects_unsupported_settings(
+    config: VadConfig,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        validate_vad_config(config)
 
 
 def test_load_config_leaves_candidate_profile_unset_by_default() -> None:

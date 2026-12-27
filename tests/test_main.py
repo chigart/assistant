@@ -3,10 +3,18 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator, Sequence
 
+import pytest
+
 import interview_copilot.main as main_module
+from interview_copilot.audio.vad import SpeechSegment
 from interview_copilot.llm.client import ChatMessage, OllamaConnectionError
 from interview_copilot.llm.prompts import OUT_OF_SCOPE_NOTICE, SYSTEM_PROMPT
 from interview_copilot.main import main
+
+
+@pytest.fixture(autouse=True)
+def isolate_dotenv(monkeypatch, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
 
 
 class StubAudioCapture:
@@ -15,6 +23,21 @@ class StubAudioCapture:
 
     async def stream_chunks(self):
         yield b"pcm"
+
+
+class StubVoiceActivityDetector:
+    def __init__(self, segments: tuple[object, ...] = ()) -> None:
+        self.segments = segments
+        self.audio: bytes | None = None
+        self.finished = False
+
+    def feed(self, audio: bytes) -> tuple[object, ...]:
+        self.audio = audio
+        return self.segments
+
+    def finish(self) -> tuple[object, ...]:
+        self.finished = True
+        return ()
 
 
 class StubOllamaClient:
@@ -60,17 +83,64 @@ def test_main_verifies_model_without_question(monkeypatch, caplog) -> None:
     assert "is available" in caplog.text
 
 
-def test_main_capture_mode_does_not_start_ollama(monkeypatch) -> None:
+def test_main_capture_mode_feeds_vad_and_reports_segments(monkeypatch, caplog) -> None:
     monkeypatch.setenv("AUDIO_SOURCE", "speakers.monitor")
+    monkeypatch.setenv("SILERO_VAD_MODEL_PATH", "/models/silero_vad.onnx")
     monkeypatch.setenv("OLLAMA_BASE_URL", "https://example.com")
     monkeypatch.setenv("OLLAMA_MODEL", "")
     monkeypatch.setenv("OLLAMA_NUM_CTX", "invalid")
     monkeypatch.setattr(main_module, "AudioCapture", StubAudioCapture)
+    caplog.set_level(logging.INFO)
+    segment = SpeechSegment(0, 16_000, b"pcm")
+    detector = StubVoiceActivityDetector(segments=(segment,))
+    monkeypatch.setattr(main_module, "VoiceActivityDetector", lambda _: detector)
     client = StubOllamaClient()
     replace_client(monkeypatch, client)
 
     assert main(["--capture"]) == 0
+    assert detector.audio == b"pcm"
+    assert detector.finished
     assert not client.verified
+    assert "Detected speech segment from 0.00s to 1.00s" in caplog.text
+
+
+def test_main_check_vad_reports_model_directory(monkeypatch, tmp_path, caplog) -> None:
+    model_directory = tmp_path / "model-directory"
+    model_directory.mkdir()
+    monkeypatch.setenv("SILERO_VAD_MODEL_PATH", str(model_directory))
+    caplog.set_level(logging.ERROR)
+
+    assert main(["--check-vad"]) == 1
+    assert "model path is not a file" in caplog.text
+
+
+def test_main_checks_vad_without_ollama_or_pipewire(monkeypatch, caplog) -> None:
+    monkeypatch.setenv("SILERO_VAD_MODEL_PATH", "/models/silero_vad.onnx")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "https://example.com")
+    monkeypatch.setenv("OLLAMA_MODEL", "")
+    monkeypatch.setenv("OLLAMA_NUM_CTX", "invalid")
+    caplog.set_level(logging.INFO)
+    detector = StubVoiceActivityDetector()
+    monkeypatch.setattr(main_module, "VoiceActivityDetector", lambda _: detector)
+    client = StubOllamaClient()
+    replace_client(monkeypatch, client)
+
+    assert main(["--check-vad"]) == 0
+
+    assert detector.audio == bytes(16_000 * 2)
+    assert detector.finished
+    assert not client.verified
+    assert "passed a 1-second silence check" in caplog.text
+
+
+def test_main_reports_unexpected_speech_during_vad_check(monkeypatch, caplog) -> None:
+    monkeypatch.setenv("SILERO_VAD_MODEL_PATH", "/models/silero_vad.onnx")
+    caplog.set_level(logging.ERROR)
+    detector = StubVoiceActivityDetector(segments=(object(),))
+    monkeypatch.setattr(main_module, "VoiceActivityDetector", lambda _: detector)
+
+    assert main(["--check-vad"]) == 1
+    assert "classified the silence check as speech" in caplog.text
 
 
 def test_main_streams_answer_for_question(monkeypatch, capsys) -> None:
