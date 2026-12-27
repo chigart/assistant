@@ -112,6 +112,16 @@ def test_load_transcriber_config_reads_model_paths_and_defaults() -> None:
     assert config.base_model_path == "/models/ggml-base.en.bin"
     assert config.small_model_path == "/models/ggml-small.en.bin"
     assert config.timeout_seconds == 120
+    assert config.language == "en"
+
+
+def test_load_transcriber_config_reads_language() -> None:
+    assert (
+        load_transcriber_config(
+            {"WHISPER_BASE_MODEL_PATH": "base.bin", "WHISPER_LANGUAGE": "RU"}
+        ).language
+        == "ru"
+    )
 
 
 def test_load_transcriber_config_requires_base_model_path() -> None:
@@ -131,6 +141,14 @@ def test_load_transcriber_config_requires_base_model_path() -> None:
         (
             TranscriberConfig(base_model_path="model.bin", timeout_seconds=0),
             "WHISPER_TIMEOUT_SECONDS",
+        ),
+        (
+            TranscriberConfig(base_model_path="model.bin", language=" "),
+            "WHISPER_LANGUAGE",
+        ),
+        (
+            TranscriberConfig(base_model_path="model.bin", language="rus"),
+            "supported whisper.cpp language ID",
         ),
     ],
 )

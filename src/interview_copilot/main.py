@@ -12,6 +12,12 @@ from interview_copilot.audio.capture import (
     AudioCapture,
     AudioCaptureError,
 )
+from interview_copilot.audio.pipeline import AsyncTranscriptionPipeline
+from interview_copilot.audio.transcriber import (
+    TranscriptionError,
+    TranscriptSegment,
+    WhisperTranscriber,
+)
 from interview_copilot.audio.vad import SpeechSegment, VoiceActivityDetector
 from interview_copilot.candidate_profile import (
     candidate_profile_max_bytes,
@@ -19,9 +25,11 @@ from interview_copilot.candidate_profile import (
 )
 from interview_copilot.config import (
     AppConfig,
+    TranscriberConfig,
     VadConfig,
     load_capture_config,
     load_config,
+    load_transcriber_config,
     load_vad_config,
 )
 from interview_copilot.llm.client import OllamaClient, OllamaError
@@ -64,6 +72,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         configure_logging(config)
         vad_config = load_vad_config() if arguments.capture or arguments.check_vad else None
+        transcriber_config = load_transcriber_config() if arguments.capture else None
         candidate_profile = (
             load_candidate_profile(
                 config.candidate_profile_path,
@@ -86,7 +95,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if arguments.capture:
             assert vad_config is not None
-            asyncio.run(_capture(config, vad_config))
+            assert transcriber_config is not None
+            asyncio.run(_capture(config, vad_config, transcriber_config))
             return 0
         return asyncio.run(_run(config, arguments.question, candidate_profile))
     except AudioCaptureError as error:
@@ -94,6 +104,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     except OllamaError as error:
         logger.error("Ollama operation failed: %s", error)
+        return 1
+    except TranscriptionError as error:
+        logger.error("Audio transcription failed: %s", error)
         return 1
     except (OSError, RuntimeError, ValueError) as error:
         if not (arguments.check_vad or arguments.capture):
@@ -107,20 +120,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise
 
 
-async def _capture(config: AppConfig, vad_config: VadConfig) -> None:
+async def _capture(
+    config: AppConfig,
+    vad_config: VadConfig,
+    transcriber_config: TranscriberConfig,
+) -> None:
     capture = AudioCapture(source_name=config.audio_source)
     detector = VoiceActivityDetector(vad_config)
+    transcriber = WhisperTranscriber(transcriber_config)
     chunk_count = 0
-    try:
-        async for chunk in capture.stream_chunks():
-            chunk_count += 1
-            if chunk_count % 100 == 0:
-                logger.debug("Captured %d system-audio chunks.", chunk_count)
-            for segment in await _feed_vad(detector, chunk):
+    async with AsyncTranscriptionPipeline(transcriber, _report_transcript) as pipeline:
+        try:
+            async for chunk in capture.stream_chunks():
+                pipeline.raise_if_failed()
+                chunk_count += 1
+                if chunk_count % 100 == 0:
+                    logger.debug("Captured %d system-audio chunks.", chunk_count)
+                for segment in await _feed_vad(detector, chunk):
+                    _report_speech_segment(segment)
+                    pipeline.submit(segment)
+        finally:
+            for segment in await asyncio.to_thread(detector.finish):
                 _report_speech_segment(segment)
-    finally:
-        for segment in await asyncio.to_thread(detector.finish):
-            _report_speech_segment(segment)
+                pipeline.submit(segment)
 
 
 async def _feed_vad(
@@ -141,6 +163,13 @@ def _report_speech_segment(segment: SpeechSegment) -> None:
         segment.start_sample / SAMPLE_RATE_HZ,
         segment.end_sample / SAMPLE_RATE_HZ,
         segment.duration_seconds,
+    )
+
+
+def _report_transcript(transcript: TranscriptSegment) -> None:
+    print(
+        f"[{transcript.start_seconds:.2f}s - {transcript.end_seconds:.2f}s] {transcript.text}",
+        flush=True,
     )
 
 

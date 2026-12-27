@@ -48,3 +48,6 @@ files = ["src"]
 mypy_path = "src"
 python_version = "3.14"
 strict = true
+
+[tool.pyright]
+exclude = ["silero"]

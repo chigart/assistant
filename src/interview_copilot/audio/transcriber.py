@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import tempfile
 import unicodedata
 import wave
@@ -35,6 +36,12 @@ class WhisperTranscriber:
     def __init__(self, config: TranscriberConfig) -> None:
         validate_transcriber_config(config)
         self._config = config
+        self._language = config.language.strip().lower()
+        if config.base_model_path is None:
+            raise ValueError("WHISPER_BASE_MODEL_PATH must identify a local model file")
+        base_model_path = Path(config.base_model_path)
+        _validate_model_file(base_model_path)
+        _validate_language_model(base_model_path, self._language)
 
     async def transcribe(self, segment: SpeechSegment) -> tuple[TranscriptSegment, ...]:
         """Transcribe one VAD segment and offset timestamps to the capture timeline."""
@@ -70,6 +77,7 @@ class WhisperTranscriber:
             Path(model_path) if model_path is not None else Path(self._required_base_model())
         )
         _validate_model_file(selected_model)
+        _validate_language_model(selected_model, self._language)
         return await self._transcribe_wav(path, str(selected_model), 0.0)
 
     async def transcribe_segments(
@@ -111,7 +119,7 @@ class WhisperTranscriber:
                 str(output_prefix),
                 "--no-prints",
                 "--language",
-                "en",
+                self._language,
                 "--no-gpu",
             )
             try:
@@ -229,6 +237,14 @@ def _normalize_text(text: str) -> str:
 def _validate_model_file(model_path: Path) -> None:
     if not model_path.is_file():
         raise TranscriptionError(f"whisper.cpp model path is not a file: {model_path}")
+
+
+def _validate_language_model(model_path: Path, language: str) -> None:
+    if language != "en" and re.search(r"\.en(?:-|$)", model_path.stem.casefold()):
+        raise TranscriptionError(
+            f"whisper.cpp model '{model_path.name}' is English-only; use a multilingual model "
+            f"for WHISPER_LANGUAGE='{language}'"
+        )
 
 
 def _validate_wav(audio_path: Path) -> None:

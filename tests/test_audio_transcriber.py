@@ -106,6 +106,32 @@ def test_transcriber_offsets_timestamps_and_preserves_cli_order(
     assert commands[0][commands[0].index("--model") + 1].endswith("ggml-base.en.bin")
     assert "--output-json" in commands[0]
     assert "--no-gpu" in commands[0]
+    assert commands[0][commands[0].index("--language") + 1] == "en"
+
+
+def test_transcriber_passes_configured_russian_language(monkeypatch, tmp_path) -> None:
+    model_path = tmp_path / "ggml-base.bin"
+    model_path.touch()
+    commands = _set_cli(monkeypatch, {"transcription": []})
+    transcriber = WhisperTranscriber(
+        _config(tmp_path, base_model_path=str(model_path), language="ru")
+    )
+
+    asyncio.run(transcriber.transcribe(SpeechSegment(0, 1, b"\x00\x00")))
+
+    assert commands[0][commands[0].index("--language") + 1] == "ru"
+
+
+@pytest.mark.parametrize(
+    "model_name",
+    ("ggml-base.en.bin", "ggml-base.en-q5_0.bin"),
+)
+def test_transcriber_rejects_english_only_model_for_russian(tmp_path, model_name: str) -> None:
+    model_path = tmp_path / model_name
+    model_path.touch()
+
+    with pytest.raises(TranscriptionError, match="English-only.*multilingual"):
+        WhisperTranscriber(_config(tmp_path, base_model_path=str(model_path), language="ru"))
 
 
 def test_transcriber_returns_empty_result_for_no_speech(monkeypatch, tmp_path) -> None:
@@ -113,6 +139,13 @@ def test_transcriber_returns_empty_result_for_no_speech(monkeypatch, tmp_path) -
     transcriber = WhisperTranscriber(_config(tmp_path))
 
     assert asyncio.run(transcriber.transcribe(SpeechSegment(0, 1, b"\x00\x00"))) == ()
+
+
+def test_transcriber_rejects_missing_model_during_initialization(tmp_path) -> None:
+    config = TranscriberConfig(base_model_path=str(tmp_path / "missing-model.bin"))
+
+    with pytest.raises(TranscriptionError, match="model path is not a file"):
+        WhisperTranscriber(config)
 
 
 def test_transcriber_reports_failed_process(monkeypatch, tmp_path) -> None:
