@@ -1,6 +1,10 @@
 import pytest
 
-from interview_copilot.candidate_profile import CandidateProfileError, load_candidate_profile
+from interview_copilot.candidate_profile import (
+    CandidateProfileError,
+    candidate_profile_max_bytes,
+    load_candidate_profile,
+)
 
 
 def test_load_candidate_profile_returns_none_when_unset() -> None:
@@ -33,3 +37,16 @@ def test_load_candidate_profile_reports_invalid_utf8(tmp_path) -> None:
 
     with pytest.raises(CandidateProfileError, match="Could not read candidate profile file"):
         load_candidate_profile(str(profile_path))
+
+
+def test_load_candidate_profile_enforces_prompt_budget(tmp_path) -> None:
+    profile_path = tmp_path / "profile.txt"
+    profile_path.write_text("12345", encoding="utf-8")
+
+    with pytest.raises(CandidateProfileError, match="configured limit of 4 bytes"):
+        load_candidate_profile(str(profile_path), max_bytes=4)
+
+
+def test_candidate_profile_budget_reserves_response_and_prompt_tokens() -> None:
+    assert candidate_profile_max_bytes(4096, 512) == 3072
+    assert candidate_profile_max_bytes(1024, 512) == 0

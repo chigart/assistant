@@ -10,8 +10,13 @@ from interview_copilot.main import main
 
 
 class StubOllamaClient:
-    def __init__(self, error: OllamaConnectionError | None = None) -> None:
+    def __init__(
+        self,
+        error: OllamaConnectionError | None = None,
+        chunks: Sequence[str] = ("Generated ", "answer"),
+    ) -> None:
         self.error = error
+        self.chunks = chunks
         self.verified = False
         self.messages: Sequence[ChatMessage] | None = None
 
@@ -28,8 +33,8 @@ class StubOllamaClient:
 
     async def stream_chat(self, messages: Sequence[ChatMessage]) -> AsyncIterator[str]:
         self.messages = messages
-        yield "Generated "
-        yield "answer"
+        for chunk in self.chunks:
+            yield chunk
 
 
 def replace_client(monkeypatch, client: StubOllamaClient) -> None:
@@ -60,6 +65,14 @@ def test_main_streams_answer_for_question(monkeypatch, capsys) -> None:
     assert "No candidate profile provided." in client.messages[1].content
     assert "How would you debug a production issue?" in client.messages[1].content
     assert capsys.readouterr().out == "Generated answer\n"
+
+
+def test_main_streams_exact_out_of_scope_notice(monkeypatch, capsys) -> None:
+    replace_client(monkeypatch, StubOllamaClient(chunks=(OUT_OF_SCOPE_NOTICE,)))
+
+    assert main(["Describe a project you delivered"]) == 0
+
+    assert capsys.readouterr().out == f"{OUT_OF_SCOPE_NOTICE}\n"
 
 
 def test_main_includes_configured_candidate_profile(monkeypatch, tmp_path, capsys) -> None:

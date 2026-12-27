@@ -6,7 +6,10 @@ import logging
 import sys
 from collections.abc import Sequence
 
-from interview_copilot.candidate_profile import load_candidate_profile
+from interview_copilot.candidate_profile import (
+    candidate_profile_max_bytes,
+    load_candidate_profile,
+)
 from interview_copilot.config import AppConfig, load_config
 from interview_copilot.llm.client import OllamaClient, OllamaError
 from interview_copilot.llm.generator import AnswerGenerator
@@ -32,7 +35,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         config = load_config()
         configure_logging(config)
         candidate_profile = (
-            load_candidate_profile(config.candidate_profile_path)
+            load_candidate_profile(
+                config.candidate_profile_path,
+                max_bytes=candidate_profile_max_bytes(
+                    config.ollama_num_ctx,
+                    config.ollama_num_predict,
+                ),
+            )
             if arguments.question is not None
             else None
         )

@@ -28,9 +28,10 @@ Set `APP_LOG_LEVEL` to `DEBUG`, `INFO` (the default), `WARNING`, `ERROR`, or
 `CRITICAL` to adjust logging.
 
 Set `CANDIDATE_PROFILE_PATH` to an external UTF-8 text file with candidate facts
-to personalize technical answers. PROFILE.md by default. This setting is optional; without a profile,
+to personalize technical answers. This setting is optional; without a profile,
 the application does not make candidate-specific claims. A configured profile
-file must exist and be readable. Keep personal profile data outside the repository.
+file must exist, be readable, and fit the available prompt budget. Keep personal
+profile data outside the repository.
 Questions about personal work experience receive a brief out-of-scope notice;
 the application does not generate experience answers.
 
@@ -49,3 +50,8 @@ ruff check .
 ruff format --check .
 mypy
 ```
+
+Run the live response-policy and latency check against the configured Ollama
+model with `RUN_OLLAMA_INTEGRATION_TESTS=1 pytest -q tests/test_ollama_integration.py`.
+It requires the local server and model; each generated response must complete
+within 30 seconds.
