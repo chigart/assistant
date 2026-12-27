@@ -42,9 +42,10 @@ is selected automatically; set `AUDIO_SOURCE` to the exact output node name
 when there are multiple outputs. The application fails rather than falling
 back to a microphone or other audio input.
 
-`--capture` also runs Silero VAD on the captured chunks and logs completed
-segment start, end, and duration. It requires `SILERO_VAD_MODEL_PATH`; segment
-audio is not saved or transcribed.
+`--capture` runs Silero VAD and whisper.cpp on captured audio. It logs detected
+speech segment timings and prints timestamped transcripts to the terminal. It
+requires `SILERO_VAD_MODEL_PATH` and `WHISPER_BASE_MODEL_PATH`. Transcripts and
+audio are not saved or sent to the LLM.
 
 The audio VAD component uses Silero's ONNX model with ONNX Runtime on CPU.
 Download the model from the
@@ -67,33 +68,49 @@ running the check.
 
 ## Speech transcription
 
-Phase 6 provides a standalone whisper.cpp transcriber for VAD speech segments.
-It uses the local `whisper-cli` executable and does not download binaries or
-models automatically. Build whisper.cpp and download its English models:
+The live capture pipeline uses the local `whisper-cli` executable and does not
+download binaries or models automatically. Build whisper.cpp and download
+models matching the audio language. English models use the `.en` suffix;
+multilingual models do not:
 
 ```bash
 git clone https://github.com/ggml-org/whisper.cpp.git
 cd whisper.cpp
 cmake -B build
 cmake --build build -j --config Release
+# English-only models:
 sh ./models/download-ggml-model.sh base.en
 sh ./models/download-ggml-model.sh small.en
+# Multilingual models, including Russian:
+sh ./models/download-ggml-model.sh base
+sh ./models/download-ggml-model.sh small
 ```
 
-Set `WHISPER_CPP_EXECUTABLE`, `WHISPER_BASE_MODEL_PATH`, and
-`WHISPER_SMALL_MODEL_PATH` in `.env` to the CLI and local model paths.
+Set `WHISPER_CPP_EXECUTABLE`, `WHISPER_BASE_MODEL_PATH`, and `WHISPER_LANGUAGE`
+in `.env`. The language defaults to `en`; for Russian set `WHISPER_LANGUAGE=ru`
+and use a multilingual model such as `ggml-base.bin`, not `ggml-base.en.bin`.
+An English-only `.en` model is rejected when another language is selected.
+`WHISPER_SMALL_MODEL_PATH` is only needed for the optional model benchmark and
+should also point to a model matching the selected language.
 `WHISPER_TIMEOUT_SECONDS` sets the per-segment process timeout. Transcription
 expects uncompressed 16 kHz mono 16-bit PCM audio; temporary WAV and JSON files
 are removed after each run.
 
-Compare `base.en` and `small.en` on the same WAV file with the opt-in benchmark:
+Transcription runs sequentially in the background with a bounded queue of up
+to 10 pending speech segments. If transcription falls behind, the oldest
+pending segments are dropped to favor current audio. The capture PCM queue is
+also bounded and drops its oldest chunks when its consumer falls behind.
+
+Compare the configured base and small models on the same WAV file with the
+opt-in benchmark:
 
 ```bash
 interview-copilot-benchmark-transcriber path/to/16khz-mono.wav
 ```
 
-The benchmark prints both elapsed times and timestamped transcripts to stdout.
-The live capture/VAD pipeline is not connected to transcription yet.
+The benchmark prints both model names, elapsed times, and timestamped
+transcripts to stdout. The same `WHISPER_LANGUAGE` setting is applied to both
+models.
 
 Set `APP_LOG_LEVEL` to `DEBUG`, `INFO` (the default), `WARNING`, `ERROR`, or
 `CRITICAL` to adjust logging.

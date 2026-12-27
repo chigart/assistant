@@ -32,20 +32,18 @@ async def benchmark_models(
     audio_path: str | Path,
     config: TranscriberConfig,
 ) -> tuple[ModelBenchmark, ModelBenchmark]:
-    """Run base.en and small.en sequentially against the same WAV input."""
+    """Run the configured base and small models sequentially against the same WAV input."""
 
     if config.small_model_path is None:
         raise ValueError("WHISPER_SMALL_MODEL_PATH must identify a local model file")
 
     transcriber = WhisperTranscriber(config)
-    model_paths = (
-        ("base.en", config.base_model_path),
-        ("small.en", config.small_model_path),
-    )
+    model_paths = (config.base_model_path, config.small_model_path)
     results: list[ModelBenchmark] = []
-    for model_name, model_path in model_paths:
+    for model_path in model_paths:
         if model_path is None:
-            raise ValueError(f"Missing configured model path for {model_name}")
+            raise ValueError("Both base and small model paths must be configured")
+        model_name = Path(model_path).stem.removeprefix("ggml-")
         started_at = time.perf_counter()
         transcripts = await transcriber.transcribe_file(audio_path, model_path)
         results.append(
@@ -62,7 +60,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the opt-in local-model benchmark and print results to stdout."""
 
     parser = argparse.ArgumentParser(
-        description="Compare configured whisper.cpp base.en and small.en models."
+        description="Compare configured whisper.cpp base and small models."
     )
     parser.add_argument(
         "audio",
