@@ -11,6 +11,110 @@ from urllib.parse import urlsplit
 from dotenv import dotenv_values
 
 SUPPORTED_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
+SUPPORTED_WHISPER_LANGUAGE_IDS = frozenset(
+    {
+        "en",
+        "zh",
+        "de",
+        "es",
+        "ru",
+        "ko",
+        "fr",
+        "ja",
+        "pt",
+        "tr",
+        "pl",
+        "ca",
+        "nl",
+        "ar",
+        "sv",
+        "it",
+        "id",
+        "hi",
+        "fi",
+        "vi",
+        "he",
+        "uk",
+        "el",
+        "ms",
+        "cs",
+        "ro",
+        "da",
+        "hu",
+        "ta",
+        "no",
+        "th",
+        "ur",
+        "hr",
+        "bg",
+        "lt",
+        "la",
+        "mi",
+        "ml",
+        "cy",
+        "sk",
+        "te",
+        "fa",
+        "lv",
+        "bn",
+        "sr",
+        "az",
+        "sl",
+        "kn",
+        "et",
+        "mk",
+        "br",
+        "eu",
+        "is",
+        "hy",
+        "ne",
+        "mn",
+        "bs",
+        "kk",
+        "sq",
+        "sw",
+        "gl",
+        "mr",
+        "pa",
+        "si",
+        "km",
+        "sn",
+        "yo",
+        "so",
+        "af",
+        "oc",
+        "ka",
+        "be",
+        "tg",
+        "sd",
+        "gu",
+        "am",
+        "yi",
+        "lo",
+        "uz",
+        "fo",
+        "ht",
+        "ps",
+        "tk",
+        "nn",
+        "mt",
+        "sa",
+        "lb",
+        "my",
+        "bo",
+        "tl",
+        "mg",
+        "as",
+        "tt",
+        "haw",
+        "ln",
+        "ha",
+        "ba",
+        "jw",
+        "su",
+        "yue",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -187,8 +291,13 @@ def validate_transcriber_config(config: TranscriberConfig) -> None:
         raise ValueError("WHISPER_SMALL_MODEL_PATH must identify a local model file")
     if not math.isfinite(config.timeout_seconds) or config.timeout_seconds <= 0:
         raise ValueError("WHISPER_TIMEOUT_SECONDS must be a finite number greater than zero")
-    if not config.language.strip():
-        raise ValueError("WHISPER_LANGUAGE must not be empty")
+    language = config.language.strip().lower()
+    if language != "auto" and language not in SUPPORTED_WHISPER_LANGUAGE_IDS:
+        supported_ids = ", ".join(sorted(SUPPORTED_WHISPER_LANGUAGE_IDS))
+        raise ValueError(
+            f"WHISPER_LANGUAGE must be 'auto' or a supported whisper.cpp language ID: "
+            f"{supported_ids}"
+        )
 
 
 def _validate_log_level(log_level: str) -> None:

@@ -146,6 +146,10 @@ def test_load_transcriber_config_requires_base_model_path() -> None:
             TranscriberConfig(base_model_path="model.bin", language=" "),
             "WHISPER_LANGUAGE",
         ),
+        (
+            TranscriberConfig(base_model_path="model.bin", language="rus"),
+            "supported whisper.cpp language ID",
+        ),
     ],
 )
 def test_validate_transcriber_config_rejects_unsupported_settings(

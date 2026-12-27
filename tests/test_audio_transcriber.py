@@ -122,9 +122,16 @@ def test_transcriber_passes_configured_russian_language(monkeypatch, tmp_path) -
     assert commands[0][commands[0].index("--language") + 1] == "ru"
 
 
-def test_transcriber_rejects_english_only_model_for_russian(tmp_path) -> None:
+@pytest.mark.parametrize(
+    "model_name",
+    ("ggml-base.en.bin", "ggml-base.en-q5_0.bin"),
+)
+def test_transcriber_rejects_english_only_model_for_russian(tmp_path, model_name: str) -> None:
+    model_path = tmp_path / model_name
+    model_path.touch()
+
     with pytest.raises(TranscriptionError, match="English-only.*multilingual"):
-        WhisperTranscriber(_config(tmp_path, language="ru"))
+        WhisperTranscriber(_config(tmp_path, base_model_path=str(model_path), language="ru"))
 
 
 def test_transcriber_returns_empty_result_for_no_speech(monkeypatch, tmp_path) -> None:
