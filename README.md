@@ -17,6 +17,13 @@ python -m pip install -e ".[dev]"
 interview-copilot
 ```
 
+Running without a question verifies that Ollama and the configured model are
+available. Pass a question to stream a generated answer:
+
+```bash
+interview-copilot "How would you debug a production issue?"
+```
+
 Set `APP_LOG_LEVEL` to `DEBUG`, `INFO` (the default), `WARNING`, `ERROR`, or
 `CRITICAL` to adjust logging.
 

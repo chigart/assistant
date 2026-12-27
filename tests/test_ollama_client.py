@@ -85,6 +85,46 @@ def test_verify_model_available_reports_missing_model() -> None:
         asyncio.run(run())
 
 
+def test_client_ignores_proxy_environment(monkeypatch) -> None:
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:1")
+    monkeypatch.setenv("NO_PROXY", "")
+    monkeypatch.setenv("no_proxy", "")
+
+    async def run() -> None:
+        async def handle_request(
+            reader: asyncio.StreamReader,
+            writer: asyncio.StreamWriter,
+        ) -> None:
+            await reader.readline()
+            while await reader.readline() != b"\r\n":
+                pass
+            body = b'{"models":[{"name":"qwen3:8b"}]}'
+            writer.write(
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: application/json\r\n"
+                + f"Content-Length: {len(body)}\r\n".encode()
+                + b"Connection: close\r\n\r\n"
+                + body
+            )
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        server = await asyncio.start_server(handle_request, "127.0.0.1", 0)
+        try:
+            port = server.sockets[0].getsockname()[1]
+            async with OllamaClient(
+                AppConfig(ollama_base_url=f"http://127.0.0.1:{port}")
+            ) as client:
+                await client.verify_model_available()
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(run())
+
+
 def test_stream_chat_reports_http_status() -> None:
     def handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(503)
@@ -113,6 +153,37 @@ def test_stream_chat_surfaces_ollama_error_event() -> None:
 
     with pytest.raises(OllamaServerError, match="model runner failed"):
         asyncio.run(run())
+
+
+def test_stream_chat_accepts_reasoning_only_events() -> None:
+    seen_payload: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal seen_payload
+        seen_payload = json.loads(request.content)
+        return httpx.Response(
+            200,
+            content=ndjson(
+                {"message": {"thinking": "reasoning chunk"}, "done": False},
+                {"message": {"content": "Answer"}, "done": False},
+                {"message": {"content": ""}, "done": True},
+            ),
+        )
+
+    async def run() -> list[str]:
+        async with OllamaClient(
+            AppConfig(ollama_think=True),
+            transport=httpx.MockTransport(handler),
+        ) as client:
+            return [
+                chunk
+                async for chunk in client.stream_chat(
+                    [ChatMessage(role="user", content="Say hello")]
+                )
+            ]
+
+    assert asyncio.run(run()) == ["Answer"]
+    assert seen_payload["think"] is True
 
 
 @pytest.mark.parametrize(
@@ -145,6 +216,7 @@ def test_stream_chat_translates_transport_errors(
     [
         b"not-json\n",
         ndjson({"message": {"role": "assistant", "content": "partial"}, "done": False}),
+        ndjson({"message": {"thinking": 42}, "done": False}),
     ],
 )
 def test_stream_chat_rejects_invalid_or_incomplete_stream(body: bytes) -> None:

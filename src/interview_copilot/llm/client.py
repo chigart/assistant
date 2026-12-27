@@ -65,6 +65,7 @@ class OllamaClient:
             base_url=config.ollama_base_url,
             timeout=config.ollama_timeout_seconds,
             transport=transport,
+            trust_env=False,
         )
 
     async def __aenter__(self) -> OllamaClient:
@@ -148,9 +149,12 @@ class OllamaClient:
                         raise OllamaServerError(f"Ollama error: {payload['error']}")
 
                     message = payload.get("message")
-                    content = message.get("content") if isinstance(message, dict) else None
-                    if not isinstance(content, str):
-                        raise OllamaProtocolError("Ollama response is missing message content")
+                    if not isinstance(message, dict):
+                        raise OllamaProtocolError("Ollama response is missing its message")
+                    content = message.get("content", "")
+                    thinking = message.get("thinking", "")
+                    if not isinstance(content, str) or not isinstance(thinking, str):
+                        raise OllamaProtocolError("Ollama response has invalid message text")
                     if content:
                         yield content
                     if payload.get("done") is True:
