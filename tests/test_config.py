@@ -1,6 +1,11 @@
 import pytest
 
-from interview_copilot.config import AppConfig, load_config, validate_config
+from interview_copilot.config import (
+    AppConfig,
+    load_capture_config,
+    load_config,
+    validate_config,
+)
 
 
 def test_load_config_defaults_to_info() -> None:
@@ -35,6 +40,24 @@ def test_load_config_reads_ollama_settings() -> None:
     assert config.ollama_temperature == 0.5
     assert config.ollama_top_p == 0.8
     assert config.ollama_think is True
+
+
+def test_load_config_reads_audio_source() -> None:
+    assert load_config({"AUDIO_SOURCE": " speakers.monitor "}).audio_source == "speakers.monitor"
+    assert load_config({}).audio_source is None
+
+
+def test_load_capture_config_ignores_ollama_settings() -> None:
+    config = load_capture_config(
+        {
+            "AUDIO_SOURCE": " speakers ",
+            "OLLAMA_BASE_URL": "https://example.com",
+            "OLLAMA_MODEL": "",
+            "OLLAMA_NUM_CTX": "invalid",
+        }
+    )
+
+    assert config.audio_source == "speakers"
 
 
 def test_load_config_leaves_candidate_profile_unset_by_default() -> None:

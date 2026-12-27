@@ -3,7 +3,7 @@
 ## 1. Technology Stack
 
 - **Language:** Python 3.14
-- **Audio capture:** PipeWire / PulseAudio (`parec`)
+- **Audio capture:** PipeWire (`pw-record`)
 - **Audio processing:** NumPy
 - **Voice Activity Detection:** Silero VAD
 - **Speech-to-text:** whisper.cpp
