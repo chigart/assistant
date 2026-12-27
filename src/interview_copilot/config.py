@@ -50,13 +50,22 @@ def load_config(environ: Mapping[str, str] | None = None) -> AppConfig:
     return config
 
 
+def load_capture_config(environ: Mapping[str, str] | None = None) -> AppConfig:
+    """Load only settings required for system audio capture."""
+
+    environment = os.environ if environ is None else environ
+    config = AppConfig(
+        log_level=environment.get("APP_LOG_LEVEL", "INFO").strip().upper(),
+        audio_source=environment.get("AUDIO_SOURCE", "").strip() or None,
+    )
+    _validate_log_level(config.log_level)
+    return config
+
+
 def validate_config(config: AppConfig) -> None:
     """Raise a descriptive error when configuration contains unsupported values."""
 
-    if config.log_level not in SUPPORTED_LOG_LEVELS:
-        supported_levels = ", ".join(sorted(SUPPORTED_LOG_LEVELS))
-        raise ValueError(f"APP_LOG_LEVEL must be one of: {supported_levels}")
-
+    _validate_log_level(config.log_level)
     _validate_ollama_url(config.ollama_base_url)
     if not config.ollama_model:
         raise ValueError("OLLAMA_MODEL must not be empty")
@@ -70,6 +79,12 @@ def validate_config(config: AppConfig) -> None:
         raise ValueError("OLLAMA_TEMPERATURE must be between 0 and 2")
     if not math.isfinite(config.ollama_top_p) or not 0 < config.ollama_top_p <= 1:
         raise ValueError("OLLAMA_TOP_P must be greater than zero and at most 1")
+
+
+def _validate_log_level(log_level: str) -> None:
+    if log_level not in SUPPORTED_LOG_LEVELS:
+        supported_levels = ", ".join(sorted(SUPPORTED_LOG_LEVELS))
+        raise ValueError(f"APP_LOG_LEVEL must be one of: {supported_levels}")
 
 
 def _read_int(environment: Mapping[str, str], name: str, default: int) -> int:

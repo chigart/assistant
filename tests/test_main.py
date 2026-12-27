@@ -62,6 +62,9 @@ def test_main_verifies_model_without_question(monkeypatch, caplog) -> None:
 
 def test_main_capture_mode_does_not_start_ollama(monkeypatch) -> None:
     monkeypatch.setenv("AUDIO_SOURCE", "speakers.monitor")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "https://example.com")
+    monkeypatch.setenv("OLLAMA_MODEL", "")
+    monkeypatch.setenv("OLLAMA_NUM_CTX", "invalid")
     monkeypatch.setattr(main_module, "AudioCapture", StubAudioCapture)
     client = StubOllamaClient()
     replace_client(monkeypatch, client)

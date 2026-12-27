@@ -11,7 +11,7 @@ from interview_copilot.candidate_profile import (
     candidate_profile_max_bytes,
     load_candidate_profile,
 )
-from interview_copilot.config import AppConfig, load_config
+from interview_copilot.config import AppConfig, load_capture_config, load_config
 from interview_copilot.llm.client import OllamaClient, OllamaError
 from interview_copilot.llm.generator import AnswerGenerator
 from interview_copilot.logging_config import configure_logging
@@ -40,7 +40,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("question must not be empty")
 
     try:
-        config = load_config()
+        config = load_capture_config() if arguments.capture else load_config()
         configure_logging(config)
         candidate_profile = (
             load_candidate_profile(

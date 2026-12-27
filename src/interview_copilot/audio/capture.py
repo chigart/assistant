@@ -49,9 +49,11 @@ async def discover_monitor_sources(pw_cli: str = "pw-cli") -> tuple[MonitorSourc
             process.communicate(),
             timeout=_COMMAND_TIMEOUT_SECONDS,
         )
+    except asyncio.CancelledError:
+        await _kill_and_reap(process)
+        raise
     except TimeoutError as error:
-        process.kill()
-        await process.wait()
+        await _kill_and_reap(process)
         raise AudioCaptureError("PipeWire source discovery timed out") from error
 
     if process.returncode != 0:
@@ -158,7 +160,7 @@ class AudioCapture:
                 "--format",
                 "s16",
                 "--properties",
-                "stream.capture.sink=true",
+                '{"stream.capture.sink": true}',
                 "--target",
                 source.name,
                 "-",
@@ -223,15 +225,19 @@ async def _read_pcm_chunks(
     dropped_chunks = 0
     try:
         while True:
+            is_final_chunk = False
             try:
                 chunk = await process.stdout.readexactly(CHUNK_SIZE_BYTES)
             except asyncio.IncompleteReadError as error:
                 chunk = error.partial
                 if not chunk:
                     break
+                is_final_chunk = True
 
             if len(chunk) % SAMPLE_WIDTH_BYTES:
                 raise AudioCaptureError("PipeWire recorder returned an incomplete PCM sample")
+            if is_final_chunk:
+                chunk = chunk.ljust(CHUNK_SIZE_BYTES, b"\x00")
             if queue.full():
                 queue.get_nowait()
                 dropped_chunks += 1
@@ -243,15 +249,15 @@ async def _read_pcm_chunks(
             queue.put_nowait(chunk)
             available.set()
 
-            if len(chunk) < CHUNK_SIZE_BYTES:
+            if is_final_chunk:
                 break
 
         return_code = await process.wait()
         detail = await stderr_task
-        if return_code != 0 and not stopping.is_set():
+        if not stopping.is_set():
             suffix = f": {detail}" if detail else ""
             raise AudioCaptureError(
-                f"PipeWire audio recorder exited with code {return_code}{suffix}"
+                f"PipeWire audio recorder stopped unexpectedly with exit code {return_code}{suffix}"
             )
     finally:
         available.set()
@@ -264,6 +270,12 @@ async def _read_stderr_tail(stream: asyncio.StreamReader) -> str:
         if len(tail) > _STDERR_LIMIT_BYTES:
             del tail[: len(tail) - _STDERR_LIMIT_BYTES]
     return tail.decode(errors="replace").strip()
+
+
+async def _kill_and_reap(process: asyncio.subprocess.Process) -> None:
+    if process.returncode is None:
+        process.kill()
+    await process.communicate()
 
 
 async def _stop_process(process: asyncio.subprocess.Process) -> None:

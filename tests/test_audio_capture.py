@@ -9,6 +9,7 @@ from interview_copilot.audio.capture import (
     AudioCaptureError,
     MonitorSource,
     _parse_monitor_sources,
+    discover_monitor_sources,
     select_monitor_source,
 )
 
@@ -96,12 +97,13 @@ def test_stream_chunks_uses_monitor_target_and_bounds_backlog(monkeypatch, caplo
     monkeypatch.setattr(capture_module, "discover_monitor_sources", discover)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
 
-    chunks = asyncio.run(_collect_chunks(AudioCapture(queue_size=1)))
+    chunks, error = asyncio.run(_collect_until_capture_error(AudioCapture(queue_size=1)))
 
     assert chunks == [bytes([3]) * CHUNK_SIZE_BYTES]
+    assert "stopped unexpectedly with exit code 0" in str(error)
     assert processes[0].returncode == 0
     assert command[0] == "pw-record"
-    assert command[command.index("--properties") + 1] == "stream.capture.sink=true"
+    assert command[command.index("--properties") + 1] == '{"stream.capture.sink": true}'
     assert command[command.index("--target") + 1] == "speakers"
     assert command[-1] == "-"
     assert "dropped 1 oldest PCM chunks" in caplog.text
@@ -124,7 +126,7 @@ def test_stream_chunks_reports_recorder_failure(monkeypatch) -> None:
     monkeypatch.setattr(capture_module, "discover_monitor_sources", discover)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
 
-    with pytest.raises(AudioCaptureError, match="exited with code 7"):
+    with pytest.raises(AudioCaptureError, match="stopped unexpectedly with exit code 7"):
         asyncio.run(_collect_chunks(AudioCapture()))
 
 
@@ -147,6 +149,30 @@ def test_stream_chunks_rejects_incomplete_pcm_sample(monkeypatch) -> None:
 
     with pytest.raises(AudioCaptureError, match="incomplete PCM sample"):
         asyncio.run(_collect_chunks(AudioCapture()))
+
+
+def test_stream_chunks_pads_final_partial_pcm_block(monkeypatch) -> None:
+    async def discover(_: str) -> tuple[MonitorSource, ...]:
+        return (MonitorSource("speakers", "Speakers"),)
+
+    async def create_process(
+        *args: str,
+        stdout: int,
+        stderr: int,
+    ) -> StubProcess:
+        assert args[0] == "pw-record"
+        assert stdout == asyncio.subprocess.PIPE
+        assert stderr == asyncio.subprocess.PIPE
+        return StubProcess(b"\x01\x02")
+
+    monkeypatch.setattr(capture_module, "discover_monitor_sources", discover)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
+
+    chunks, error = asyncio.run(_collect_until_capture_error(AudioCapture()))
+
+    assert len(chunks) == 1
+    assert chunks[0] == b"\x01\x02" + bytes(CHUNK_SIZE_BYTES - 2)
+    assert "stopped unexpectedly with exit code 0" in str(error)
 
 
 def test_stream_chunks_terminates_recorder_when_consumer_is_cancelled(monkeypatch) -> None:
@@ -187,5 +213,65 @@ def test_stream_chunks_terminates_recorder_when_consumer_is_cancelled(monkeypatc
     assert processes[0].returncode == -15
 
 
+def test_discovery_kills_and_reaps_process_when_cancelled(monkeypatch) -> None:
+    class BlockingProcess:
+        def __init__(self) -> None:
+            self.returncode: int | None = None
+            self.killed = False
+            self.reaped = False
+            self.communicate_calls = 0
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            self.communicate_calls += 1
+            if self.communicate_calls == 1:
+                await asyncio.Event().wait()
+            self.reaped = True
+            return b"", b""
+
+        def kill(self) -> None:
+            self.killed = True
+            self.returncode = -9
+
+    process = BlockingProcess()
+
+    async def start_discovery(
+        program: str,
+        *args: str,
+        stdout: int,
+        stderr: int,
+    ) -> BlockingProcess:
+        assert (program, *args) == ("pw-cli", "ls", "Node")
+        assert stdout == asyncio.subprocess.PIPE
+        assert stderr == asyncio.subprocess.PIPE
+        return process
+
+    async def cancel_discovery() -> None:
+        task = asyncio.create_task(discover_monitor_sources())
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start_discovery)
+
+    asyncio.run(cancel_discovery())
+
+    assert process.killed
+    assert process.reaped
+    assert process.communicate_calls == 2
+
+
 async def _collect_chunks(capture: AudioCapture) -> list[bytes]:
     return [chunk async for chunk in capture.stream_chunks()]
+
+
+async def _collect_until_capture_error(
+    capture: AudioCapture,
+) -> tuple[list[bytes], AudioCaptureError]:
+    chunks: list[bytes] = []
+    try:
+        async for chunk in capture.stream_chunks():
+            chunks.append(chunk)
+    except AudioCaptureError as error:
+        return chunks, error
+    raise AssertionError("finite recorder completed without a capture error")
