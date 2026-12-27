@@ -27,6 +27,13 @@ interview-copilot "How would you debug a production issue?"
 Set `APP_LOG_LEVEL` to `DEBUG`, `INFO` (the default), `WARNING`, `ERROR`, or
 `CRITICAL` to adjust logging.
 
+Set `CANDIDATE_PROFILE_PATH` to an external UTF-8 text file with candidate facts
+to personalize technical answers. PROFILE.md by default. This setting is optional; without a profile,
+the application does not make candidate-specific claims. A configured profile
+file must exist and be readable. Keep personal profile data outside the repository.
+Questions about personal work experience receive a brief out-of-scope notice;
+the application does not generate experience answers.
+
 The LLM client uses a local Ollama server at `http://127.0.0.1:11434` and the
 `qwen3:8b` model by default. Set `OLLAMA_BASE_URL`, `OLLAMA_MODEL`,
 `OLLAMA_TIMEOUT_SECONDS`, `OLLAMA_NUM_CTX`, `OLLAMA_NUM_PREDICT`,

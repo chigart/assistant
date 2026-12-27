@@ -14,6 +14,7 @@ def test_load_config_normalizes_log_level() -> None:
 def test_load_config_reads_ollama_settings() -> None:
     config = load_config(
         {
+            "CANDIDATE_PROFILE_PATH": "  /tmp/candidate-profile.txt  ",
             "OLLAMA_BASE_URL": "http://localhost:11434/",
             "OLLAMA_MODEL": "qwen3:8b",
             "OLLAMA_TIMEOUT_SECONDS": "30",
@@ -25,6 +26,7 @@ def test_load_config_reads_ollama_settings() -> None:
         }
     )
 
+    assert config.candidate_profile_path == "/tmp/candidate-profile.txt"
     assert config.ollama_base_url == "http://localhost:11434"
     assert config.ollama_model == "qwen3:8b"
     assert config.ollama_timeout_seconds == 30
@@ -33,6 +35,10 @@ def test_load_config_reads_ollama_settings() -> None:
     assert config.ollama_temperature == 0.5
     assert config.ollama_top_p == 0.8
     assert config.ollama_think is True
+
+
+def test_load_config_leaves_candidate_profile_unset_by_default() -> None:
+    assert load_config({}).candidate_profile_path is None
 
 
 def test_validate_config_rejects_unknown_log_level() -> None:
