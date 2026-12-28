@@ -143,7 +143,7 @@ async def _capture(
         generator = AnswerGenerator(client, candidate_profile)
         try:
             async with AsyncAnswerPipeline(
-                generator, output.answer_chunk, on_answer_end=output.finish_answer
+                generator, output.answer_chunk, on_answer_end=output.answer_finished
             ) as answer_pipeline:
 
                 def submit_sentence(

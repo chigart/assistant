@@ -239,12 +239,16 @@ def test_terminal_output_separates_streamed_answer_from_sentences(capsys) -> Non
     output.answer_chunk(sentence, "First ")
     assert capsys.readouterr().out == "Answer [0.00s - 1.00s]: First "
 
+    output.status("Still generating.")
     output.sentence(ConversationSentence(1.0, 2.0, "Another sentence."))
     output.answer_chunk(sentence, "second")
-    output.finish_answer()
-    assert capsys.readouterr().out == (
-        "\nSentence [1.00s - 2.00s]: Another sentence.\nAnswer [0.00s - 1.00s]: second\n"
+    output.answer_finished()
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "\nSentence [1.00s - 2.00s]: Another sentence.\n"
+        "Answer (continued) [0.00s - 1.00s]: second\n"
     )
+    assert captured.err == "Status: Still generating.\n"
 
 
 def test_main_capture_requires_whisper_model_configuration(monkeypatch, caplog) -> None:
