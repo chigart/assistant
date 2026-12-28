@@ -65,6 +65,7 @@ class StubOllamaClient:
         self.chunks = chunks
         self.verified = False
         self.messages: Sequence[ChatMessage] | None = None
+        self.message_history: list[Sequence[ChatMessage]] = []
 
     async def __aenter__(self) -> StubOllamaClient:
         return self
@@ -79,6 +80,7 @@ class StubOllamaClient:
 
     async def stream_chat(self, messages: Sequence[ChatMessage]) -> AsyncIterator[str]:
         self.messages = messages
+        self.message_history.append(messages)
         for chunk in self.chunks:
             yield chunk
 
@@ -98,13 +100,20 @@ def test_main_verifies_model_without_question(monkeypatch, caplog) -> None:
     assert "is available" in caplog.text
 
 
-def test_main_capture_mode_feeds_vad_and_reports_segments(monkeypatch, caplog, capsys) -> None:
+def test_main_capture_mode_feeds_vad_and_reports_segments(
+    monkeypatch,
+    caplog,
+    capsys,
+    tmp_path,
+) -> None:
     monkeypatch.setenv("AUDIO_SOURCE", "speakers.monitor")
     monkeypatch.setenv("SILERO_VAD_MODEL_PATH", "/models/silero_vad.onnx")
     monkeypatch.setenv("WHISPER_BASE_MODEL_PATH", "/models/ggml-base.en.bin")
-    monkeypatch.setenv("OLLAMA_BASE_URL", "https://example.com")
-    monkeypatch.setenv("OLLAMA_MODEL", "")
-    monkeypatch.setenv("OLLAMA_NUM_CTX", "invalid")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen3:8b")
+    profile_path = tmp_path / "profile.txt"
+    profile_path.write_text("Python and PostgreSQL experience", encoding="utf-8")
+    monkeypatch.setenv("CANDIDATE_PROFILE_PATH", str(profile_path))
     monkeypatch.setattr(main_module, "AudioCapture", StubAudioCapture)
     caplog.set_level(logging.INFO)
     segment = SpeechSegment(0, 16_000, b"pcm")
@@ -119,12 +128,19 @@ def test_main_capture_mode_feeds_vad_and_reports_segments(monkeypatch, caplog, c
     assert detector.audio == b"pcm"
     assert detector.finished
     assert transcriber.segments == [segment]
-    assert not client.verified
+    assert client.verified
     assert "Detected speech segment from 0.00s to 1.00s" in caplog.text
     output = capsys.readouterr().out
     assert "[0.00s - 1.00s] Как это работает? Всё понятно." in output
     assert "Sentence [0.00s - 1.00s]: Как это работает?" in output
     assert "Sentence [0.00s - 1.00s]: Всё понятно." in output
+    assert output.count("Answer [0.00s - 1.00s]: Generated answer") == 2
+    first_context = client.message_history[0][1].content
+    second_context = client.message_history[1][1].content
+    assert "Python and PostgreSQL experience" in first_context
+    assert "No prior conversation." in first_context
+    assert "Как это работает?" in second_context
+    assert "Latest sentence to consider:\nВсё понятно." in second_context
     assert "Detected question" not in output
 
 
@@ -164,6 +180,7 @@ def test_capture_flushes_sentence_fragment_when_stream_raises(
     )
     monkeypatch.setattr(main_module, "WhisperTranscriber", lambda _config: object())
     monkeypatch.setattr(main_module, "AsyncTranscriptionPipeline", ImmediatePipeline)
+    replace_client(monkeypatch, StubOllamaClient())
 
     with pytest.raises(RuntimeError, match="audio stream failed"):
         asyncio.run(main_module._capture(AppConfig(), VadConfig(), TranscriberConfig()))
