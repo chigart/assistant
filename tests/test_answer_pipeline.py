@@ -64,6 +64,42 @@ def test_pipeline_drops_oldest_pending_sentence_when_queue_is_full() -> None:
     assert asyncio.run(run()) == ["Answer to Current."]
 
 
+def test_pipeline_stays_bounded_under_sustained_sentence_input(caplog) -> None:
+    async def run() -> list[str]:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        calls: list[str] = []
+
+        class BlockingGenerator:
+            async def stream_answer(
+                self,
+                question: str,
+                conversation_history: Sequence[str] = (),
+            ) -> AsyncIterator[str]:
+                calls.append(question)
+                if len(calls) == 1:
+                    started.set()
+                    await release.wait()
+                yield question
+
+        async with AsyncAnswerPipeline(
+            BlockingGenerator(),
+            lambda _sentence, _chunk: None,
+            queue_size=8,
+        ) as pipeline:
+            pipeline.submit(_sentence(0.0, "Question 0?"), ())
+            await started.wait()
+            for index in range(1, 1_001):
+                assert pipeline.submit(_sentence(float(index), f"Question {index}?"), ())
+            release.set()
+        return calls
+
+    calls = asyncio.run(run())
+
+    assert calls == ["Question 0?", *(f"Question {index}?" for index in range(993, 1_001))]
+    assert "dropped 900 oldest queued sentences" in caplog.text
+
+
 def test_pipeline_forwards_chunks_before_generation_finishes() -> None:
     async def run() -> None:
         first_chunk = asyncio.Event()

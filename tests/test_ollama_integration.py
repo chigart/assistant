@@ -24,7 +24,7 @@ async def _collect_answer(generator: AnswerGenerator, question: str) -> str:
 
 
 def test_configured_model_follows_response_policy_and_latency_bound() -> None:
-    async def run() -> tuple[str, float, str, float]:
+    async def run() -> tuple[str, float, str, float, str, float]:
         config = load_config()
         async with OllamaClient(config) as client:
             await client.verify_model_available()
@@ -47,16 +47,30 @@ def test_configured_model_follows_response_policy_and_latency_bound() -> None:
             )
             technical_duration = time.perf_counter() - started_at
 
+            started_at = time.perf_counter()
+            general_answer = await asyncio.wait_for(
+                _collect_answer(generator, "What is the capital of France?"),
+                timeout=MAX_GENERATION_SECONDS,
+            )
+            general_duration = time.perf_counter() - started_at
+
             return (
                 experience_answer,
                 experience_duration,
                 technical_answer,
                 technical_duration,
+                general_answer,
+                general_duration,
             )
 
-    experience_answer, experience_duration, technical_answer, technical_duration = asyncio.run(
-        run()
-    )
+    (
+        experience_answer,
+        experience_duration,
+        technical_answer,
+        technical_duration,
+        general_answer,
+        general_duration,
+    ) = asyncio.run(run())
     assert experience_answer.strip() == OUT_OF_SCOPE_NOTICE
 
     technical_answer_lower = technical_answer.casefold()
@@ -64,6 +78,8 @@ def test_configured_model_follows_response_policy_and_latency_bound() -> None:
     assert "thread" in technical_answer_lower
     assert "memory" in technical_answer_lower
     assert "share" in technical_answer_lower
+    assert "paris" in general_answer.casefold()
 
     assert experience_duration < MAX_GENERATION_SECONDS
     assert technical_duration < MAX_GENERATION_SECONDS
+    assert general_duration < MAX_GENERATION_SECONDS

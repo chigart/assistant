@@ -103,13 +103,14 @@ def test_main_verifies_model_without_question(monkeypatch, caplog) -> None:
     assert "is available" in caplog.text
 
 
-def test_main_capture_mode_feeds_vad_and_reports_segments(
+def test_main_capture_mode_displays_only_question_answer_pairs(
     monkeypatch,
     caplog,
     capsys,
     tmp_path,
 ) -> None:
     monkeypatch.setenv("AUDIO_SOURCE", "speakers.monitor")
+    monkeypatch.setenv("APP_LOG_LEVEL", "DEBUG")
     monkeypatch.setenv("SILERO_VAD_MODEL_PATH", "/models/silero_vad.onnx")
     monkeypatch.setenv("WHISPER_BASE_MODEL_PATH", "/models/ggml-base.en.bin")
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
@@ -132,15 +133,16 @@ def test_main_capture_mode_feeds_vad_and_reports_segments(
     assert detector.finished
     assert transcriber.segments == [segment]
     assert client.verified
-    assert "Detected speech segment from 0.00s to 1.00s" in caplog.text
+    assert caplog.text == ""
     captured = capsys.readouterr()
     output = captured.out
-    assert "[0.00s - 1.00s] Как это работает? Всё понятно." not in output
-    assert "Sentence [0.00s - 1.00s]: Как это работает?" in output
-    assert "Sentence [0.00s - 1.00s]: Всё понятно." in output
-    assert output.count("Answer [0.00s - 1.00s]: Generated answer") == 2
-    assert "Status: System-audio capture is active." in captured.err
-    assert "Status: Capture stopped." in captured.err
+    assert output == (
+        "Question: Как это работает?\n"
+        "Answer: Generated answer\n"
+        "Question: Всё понятно.\n"
+        "Answer: Generated answer\n"
+    )
+    assert captured.err == ""
     first_context = client.message_history[0][1].content
     second_context = client.message_history[1][1].content
     assert "Python and PostgreSQL experience" in first_context
@@ -150,7 +152,127 @@ def test_main_capture_mode_feeds_vad_and_reports_segments(
     assert "Detected question" not in output
 
 
-def test_capture_flushes_sentence_fragment_when_stream_raises(
+def test_main_transcribe_mode_displays_transcription_without_ollama(
+    monkeypatch,
+    caplog,
+    capsys,
+) -> None:
+    monkeypatch.setenv("AUDIO_SOURCE", "speakers.monitor")
+    monkeypatch.setenv("APP_LOG_LEVEL", "DEBUG")
+    monkeypatch.setenv("SILERO_VAD_MODEL_PATH", "/models/silero_vad.onnx")
+    monkeypatch.setenv("WHISPER_BASE_MODEL_PATH", "/models/ggml-base.bin")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "https://not-used.example")
+    monkeypatch.setenv("OLLAMA_MODEL", "")
+    monkeypatch.setattr(main_module, "AudioCapture", StubAudioCapture)
+    segment = SpeechSegment(0, 16_000, b"pcm")
+    detector = StubVoiceActivityDetector(segments=(segment,))
+    monkeypatch.setattr(main_module, "VoiceActivityDetector", lambda _: detector)
+    transcriber = StubWhisperTranscriber()
+    monkeypatch.setattr(main_module, "WhisperTranscriber", lambda _: transcriber)
+    monkeypatch.setattr(
+        main_module,
+        "OllamaClient",
+        lambda _: pytest.fail("transcription-only mode must not initialize Ollama"),
+    )
+    caplog.set_level(logging.INFO)
+
+    assert main(["--transcribe"]) == 0
+
+    assert detector.audio == b"pcm"
+    assert detector.finished
+    assert transcriber.segments == [segment]
+    captured = capsys.readouterr()
+    assert captured.out == "Как это работает? Всё понятно.\n"
+    assert captured.err == ""
+    assert caplog.text == ""
+
+
+def test_capture_continues_transcribing_while_answer_generation_is_blocked(
+    monkeypatch,
+    capsys,
+) -> None:
+    answer_started = asyncio.Event()
+    release_answer = asyncio.Event()
+    capture_exhausted = asyncio.Event()
+    second_segment_transcribed = asyncio.Event()
+
+    class ContinuousAudioCapture:
+        def __init__(self, source_name: str | None = None) -> None:
+            pass
+
+        async def stream_chunks(self):
+            yield b"first"
+            await answer_started.wait()
+            yield b"second"
+            capture_exhausted.set()
+
+    class TwoSegmentDetector:
+        def __init__(self) -> None:
+            self.segment_index = 0
+
+        def feed(self, _audio: bytes) -> tuple[SpeechSegment, ...]:
+            start_sample = self.segment_index * 16_000
+            self.segment_index += 1
+            return (SpeechSegment(start_sample, start_sample + 16_000, b"pcm"),)
+
+        def finish(self) -> tuple[SpeechSegment, ...]:
+            return ()
+
+    class RecordingTranscriber:
+        async def transcribe(
+            self,
+            segment: SpeechSegment,
+        ) -> tuple[TranscriptSegment, ...]:
+            if segment.start_sample == 16_000:
+                second_segment_transcribed.set()
+            return (
+                TranscriptSegment(
+                    segment.start_sample / 16_000,
+                    segment.end_sample / 16_000,
+                    f"Question {segment.start_sample}?",
+                ),
+            )
+
+    class BlockingAnswerGenerator:
+        def __init__(self, _client: object, _candidate_profile: str | None) -> None:
+            pass
+
+        async def stream_answer(
+            self,
+            _question: str,
+            _conversation_history: Sequence[str] = (),
+        ) -> AsyncIterator[str]:
+            answer_started.set()
+            await release_answer.wait()
+            yield "Generated answer"
+
+    monkeypatch.setattr(main_module, "AudioCapture", ContinuousAudioCapture)
+    monkeypatch.setattr(main_module, "VoiceActivityDetector", lambda _: TwoSegmentDetector())
+    monkeypatch.setattr(main_module, "WhisperTranscriber", lambda _: RecordingTranscriber())
+    monkeypatch.setattr(main_module, "AnswerGenerator", BlockingAnswerGenerator)
+    replace_client(monkeypatch, StubOllamaClient())
+
+    async def run_capture() -> None:
+        capture_task = asyncio.create_task(
+            main_module._capture(AppConfig(), VadConfig(), TranscriberConfig())
+        )
+        try:
+            await asyncio.wait_for(capture_exhausted.wait(), timeout=1)
+            await asyncio.wait_for(second_segment_transcribed.wait(), timeout=1)
+            assert not capture_task.done()
+        finally:
+            release_answer.set()
+        await capture_task
+
+    asyncio.run(run_capture())
+
+    output = capsys.readouterr().out
+    assert "Question 0?" in output
+    assert "Question 16000?" in output
+    assert output.count("Generated answer") == 2
+
+
+def test_capture_does_not_display_unanswered_fragment_when_stream_raises(
     monkeypatch,
     capsys,
 ) -> None:
@@ -191,7 +313,7 @@ def test_capture_flushes_sentence_fragment_when_stream_raises(
     with pytest.raises(RuntimeError, match="audio stream failed"):
         asyncio.run(main_module._capture(AppConfig(), VadConfig(), TranscriberConfig()))
 
-    assert "Sentence [0.00s - 1.00s]: Незавершённое предложение" in capsys.readouterr().out
+    assert capsys.readouterr().out == ""
 
 
 def test_capture_submits_evicted_sentences_with_only_prior_context(monkeypatch, capsys) -> None:
@@ -233,22 +355,23 @@ def test_capture_submits_evicted_sentences_with_only_prior_context(monkeypatch, 
     capsys.readouterr()
 
 
-def test_terminal_output_separates_streamed_answer_from_sentences(capsys) -> None:
+def test_terminal_output_streams_question_answer_pairs(capsys) -> None:
     output = TerminalOutput()
     sentence = ConversationSentence(0.0, 1.0, "Question?")
     output.answer_chunk(sentence, "First ")
-    assert capsys.readouterr().out == "Answer [0.00s - 1.00s]: First "
-
-    output.status("Still generating.")
-    output.sentence(ConversationSentence(1.0, 2.0, "Another sentence."))
     output.answer_chunk(sentence, "second")
+    output.answer_finished()
+    next_sentence = ConversationSentence(1.0, 2.0, "Another question?")
+    output.answer_chunk(next_sentence, "Another answer.")
     output.answer_finished()
     captured = capsys.readouterr()
     assert captured.out == (
-        "\nSentence [1.00s - 2.00s]: Another sentence.\n"
-        "Answer (continued) [0.00s - 1.00s]: second\n"
+        "Question: Question?\n"
+        "Answer: First second\n"
+        "Question: Another question?\n"
+        "Answer: Another answer.\n"
     )
-    assert captured.err == "Status: Still generating.\n"
+    assert captured.err == ""
 
 
 def test_main_capture_requires_whisper_model_configuration(monkeypatch, caplog) -> None:

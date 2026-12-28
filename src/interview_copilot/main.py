@@ -4,7 +4,7 @@ import argparse
 import asyncio
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from interview_copilot.audio.capture import (
     SAMPLE_RATE_HZ,
@@ -37,7 +37,7 @@ from interview_copilot.llm.client import OllamaClient, OllamaError
 from interview_copilot.llm.generator import AnswerGenerator
 from interview_copilot.llm.pipeline import AsyncAnswerPipeline
 from interview_copilot.logging_config import configure_logging
-from interview_copilot.terminal import TerminalOutput
+from interview_copilot.terminal import TerminalOutput, TranscriptionOutput
 
 logger = logging.getLogger(__name__)
 
@@ -45,15 +45,21 @@ CONVERSATION_CONTEXT_RESERVE_TOKENS = 1_024
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Verify local models, capture audio, or stream an answer to a question."""
+    """Verify local models, capture audio, transcribe speech, or answer a question."""
 
-    parser = argparse.ArgumentParser(description="Generate an answer with local Ollama.")
-    parser.add_argument(
+    parser = argparse.ArgumentParser(description="Local audio Q&A and transcription.")
+    audio_mode = parser.add_mutually_exclusive_group()
+    audio_mode.add_argument(
         "--capture",
         action="store_true",
-        help="Capture system audio and report completed speech segments.",
+        help="Capture system audio and display question-answer pairs.",
     )
-    parser.add_argument(
+    audio_mode.add_argument(
+        "--transcribe",
+        action="store_true",
+        help="Capture system audio and display all recognized speech without answers.",
+    )
+    audio_mode.add_argument(
         "--check-vad",
         action="store_true",
         help="Load the configured Silero model and verify it processes silence.",
@@ -64,18 +70,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Question to answer using the configured model.",
     )
     arguments = parser.parse_args(argv)
-    if arguments.capture and arguments.check_vad:
-        parser.error("--capture and --check-vad cannot be used together")
-    if (arguments.capture or arguments.check_vad) and arguments.question is not None:
-        parser.error("--capture and --check-vad cannot be used with a question")
+    if (
+        arguments.capture or arguments.transcribe or arguments.check_vad
+    ) and arguments.question is not None:
+        parser.error("audio modes cannot be used with a question")
     if arguments.question is not None and not arguments.question.strip():
         parser.error("question must not be empty")
 
     try:
-        config = load_capture_config() if arguments.check_vad else load_config()
-        configure_logging(config)
-        vad_config = load_vad_config() if arguments.capture or arguments.check_vad else None
-        transcriber_config = load_transcriber_config() if arguments.capture else None
+        capture_only = arguments.transcribe or arguments.check_vad
+        config = load_capture_config() if capture_only else load_config()
+        configure_logging(config, quiet=arguments.capture or arguments.transcribe)
+        needs_audio_models = arguments.capture or arguments.transcribe or arguments.check_vad
+        vad_config = load_vad_config() if needs_audio_models else None
+        needs_transcriber = arguments.capture or arguments.transcribe
+        transcriber_config = load_transcriber_config() if needs_transcriber else None
         candidate_profile = (
             load_candidate_profile(
                 config.candidate_profile_path,
@@ -102,6 +111,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             assert transcriber_config is not None
             asyncio.run(_capture(config, vad_config, transcriber_config, candidate_profile))
             return 0
+        if arguments.transcribe:
+            assert vad_config is not None
+            assert transcriber_config is not None
+            asyncio.run(_transcribe(config, vad_config, transcriber_config))
+            return 0
         return asyncio.run(_run(config, arguments.question, candidate_profile))
     except AudioCaptureError as error:
         logger.error("Audio capture failed: %s", error)
@@ -113,13 +127,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         logger.error("Audio transcription failed: %s", error)
         return 1
     except (OSError, RuntimeError, ValueError) as error:
-        if not (arguments.check_vad or arguments.capture):
+        if not (arguments.check_vad or arguments.capture or arguments.transcribe):
             raise
-        logger.error("Silero VAD operation failed: %s", error)
+        if arguments.check_vad:
+            logger.error("Silero VAD check failed: %s", error)
+        else:
+            logger.error("Audio processing failed: %s", error)
         return 1
     except KeyboardInterrupt:
-        if arguments.capture:
-            logger.info("Audio capture stopped.")
+        if arguments.capture or arguments.transcribe:
             return 0
         raise
 
@@ -130,16 +146,10 @@ async def _capture(
     transcriber_config: TranscriberConfig,
     candidate_profile: str | None = None,
 ) -> None:
-    capture = AudioCapture(source_name=config.audio_source)
-    detector = VoiceActivityDetector(vad_config)
-    transcriber = WhisperTranscriber(transcriber_config)
     output = TerminalOutput()
 
     async with OllamaClient(config) as client:
-        output.status("Checking Ollama model availability.")
         await client.verify_model_available()
-        logger.info("Ollama model '%s' is available.", config.ollama_model)
-        output.status("Starting system-audio capture.")
         generator = AnswerGenerator(client, candidate_profile)
         try:
             async with AsyncAnswerPipeline(
@@ -150,7 +160,6 @@ async def _capture(
                     sentence: ConversationSentence,
                     history: tuple[ConversationSentence, ...],
                 ) -> None:
-                    output.sentence(sentence)
                     answer_pipeline.submit(
                         sentence,
                         tuple(item.text for item in history),
@@ -161,34 +170,51 @@ async def _capture(
                 def report_transcript(transcript: TranscriptSegment) -> None:
                     conversation.process(transcript)
 
-                chunk_count = 0
-                capture_reported = False
                 try:
-                    async with AsyncTranscriptionPipeline(
-                        transcriber, report_transcript
-                    ) as pipeline:
-                        try:
-                            async for chunk in capture.stream_chunks():
-                                if not capture_reported:
-                                    output.status("System-audio capture is active.")
-                                    capture_reported = True
-                                pipeline.raise_if_failed()
-                                answer_pipeline.raise_if_failed()
-                                chunk_count += 1
-                                if chunk_count % 100 == 0:
-                                    logger.debug("Captured %d system-audio chunks.", chunk_count)
-                                for segment in await _feed_vad(detector, chunk):
-                                    _report_speech_segment(segment)
-                                    pipeline.submit(segment)
-                        finally:
-                            for segment in await asyncio.to_thread(detector.finish):
-                                _report_speech_segment(segment)
-                                pipeline.submit(segment)
+                    await _capture_audio(
+                        config,
+                        vad_config,
+                        transcriber_config,
+                        report_transcript,
+                        answer_pipeline.raise_if_failed,
+                    )
                 finally:
                     conversation.finish()
         finally:
             output.finish_answer()
-            output.status("Capture stopped.")
+
+
+async def _transcribe(
+    config: AppConfig,
+    vad_config: VadConfig,
+    transcriber_config: TranscriberConfig,
+) -> None:
+    output = TranscriptionOutput()
+    await _capture_audio(config, vad_config, transcriber_config, output.transcript)
+
+
+async def _capture_audio(
+    config: AppConfig,
+    vad_config: VadConfig,
+    transcriber_config: TranscriberConfig,
+    on_transcript: Callable[[TranscriptSegment], None],
+    raise_if_answer_failed: Callable[[], None] | None = None,
+) -> None:
+    capture = AudioCapture(source_name=config.audio_source)
+    detector = VoiceActivityDetector(vad_config)
+    transcriber = WhisperTranscriber(transcriber_config)
+
+    async with AsyncTranscriptionPipeline(transcriber, on_transcript) as pipeline:
+        try:
+            async for chunk in capture.stream_chunks():
+                pipeline.raise_if_failed()
+                if raise_if_answer_failed is not None:
+                    raise_if_answer_failed()
+                for segment in await _feed_vad(detector, chunk):
+                    pipeline.submit(segment)
+        finally:
+            for segment in await asyncio.to_thread(detector.finish):
+                pipeline.submit(segment)
 
 
 async def _feed_vad(
@@ -201,15 +227,6 @@ async def _feed_vad(
     except asyncio.CancelledError:
         await feed_task
         raise
-
-
-def _report_speech_segment(segment: SpeechSegment) -> None:
-    logger.info(
-        "Detected speech segment from %.2fs to %.2fs (%.2fs).",
-        segment.start_sample / SAMPLE_RATE_HZ,
-        segment.end_sample / SAMPLE_RATE_HZ,
-        segment.duration_seconds,
-    )
 
 
 def _check_vad(config: VadConfig) -> None:

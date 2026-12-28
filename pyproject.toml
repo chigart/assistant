@@ -20,11 +20,16 @@ dev = [
     "mypy>=1.13",
     "pytest>=8.3",
     "ruff>=0.8",
+    "types-psutil>=6.0",
+]
+benchmark = [
+    "psutil>=6.0",
 ]
 
 [project.scripts]
 interview-copilot = "interview_copilot.main:main"
 interview-copilot-benchmark-transcriber = "interview_copilot.audio.transcriber_benchmark:main"
+interview-copilot-benchmark-pipeline = "interview_copilot.pipeline_benchmark:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -149,6 +149,28 @@ def test_sentence_callback_receives_only_chronologically_prior_history() -> None
     ]
 
 
+def test_multi_part_question_and_follow_up_keep_prior_context() -> None:
+    events: list[tuple[str, tuple[str, ...]]] = []
+
+    def on_sentence(
+        sentence: ConversationSentence,
+        history: tuple[ConversationSentence, ...],
+    ) -> None:
+        events.append((sentence.text, tuple(item.text for item in history)))
+
+    conversation = ConversationManager(on_sentence=on_sentence)
+    conversation.process(_transcript(0.0, 2.0, "How would you design a durable queue?"))
+    conversation.process(_transcript(2.1, 4.0, "How would you recover after an interruption?"))
+
+    assert events == [
+        ("How would you design a durable queue?", ()),
+        (
+            "How would you recover after an interruption?",
+            ("How would you design a durable queue?",),
+        ),
+    ]
+
+
 def test_history_is_bounded_by_item_and_character_limits() -> None:
     conversation = ConversationManager()
     text = "Предложение " + "я" * MAX_ENTRY_CHARACTERS + "."
