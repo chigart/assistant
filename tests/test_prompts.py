@@ -33,6 +33,12 @@ def test_build_messages_without_profile_avoids_candidate_claims() -> None:
     assert NO_ANSWER_TOKEN in messages[0].content
 
 
+def test_system_prompt_answers_spoken_questions_beyond_interview_topics() -> None:
+    assert "on any topic" in SYSTEM_PROMPT
+    assert "incomplete or lack punctuation" in SYSTEM_PROMPT
+    assert "ordinary statements" in SYSTEM_PROMPT
+
+
 def test_build_messages_includes_recent_history_in_chronological_order() -> None:
     messages = build_messages(
         "And what about its complexity?",

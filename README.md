@@ -3,8 +3,8 @@
 ## Requirements
 
 - Python 3.14 or newer.
-- Local Ollama with the configured model. The default is `qwen3:8b`.
-- For `--capture`: PipeWire (`pw-cli` and `pw-record`), a Silero VAD ONNX
+- Local Ollama with the configured model (`qwen3:8b` by default) for answers.
+- For `--capture` and `--transcribe`: PipeWire (`pw-cli` and `pw-record`), a Silero VAD ONNX
   model, and whisper.cpp's `whisper-cli` with a local Whisper model.
 
 ## Install
@@ -49,7 +49,11 @@ ollama pull qwen3:8b
 interview-copilot
 interview-copilot "How would you debug a production issue?"
 interview-copilot --capture
+interview-copilot --transcribe
 ```
+
+Capture mode displays only question-answer pairs with generated answers.
+Transcribe mode prints all recognized speech without generating answers.
 
 Set `AUDIO_SOURCE` in `.env` if more than one PipeWire output is available.
 Check the configured VAD model with:
