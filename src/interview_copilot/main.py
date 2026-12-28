@@ -32,6 +32,7 @@ from interview_copilot.config import (
     load_transcriber_config,
     load_vad_config,
 )
+from interview_copilot.conversation import ConversationManager, ConversationSentence
 from interview_copilot.llm.client import OllamaClient, OllamaError
 from interview_copilot.llm.generator import AnswerGenerator
 from interview_copilot.logging_config import configure_logging
@@ -128,8 +129,15 @@ async def _capture(
     capture = AudioCapture(source_name=config.audio_source)
     detector = VoiceActivityDetector(vad_config)
     transcriber = WhisperTranscriber(transcriber_config)
+    conversation = ConversationManager()
+
+    def report_transcript(transcript: TranscriptSegment) -> None:
+        _report_transcript(transcript)
+        for sentence in conversation.process(transcript):
+            _report_sentence(sentence)
+
     chunk_count = 0
-    async with AsyncTranscriptionPipeline(transcriber, _report_transcript) as pipeline:
+    async with AsyncTranscriptionPipeline(transcriber, report_transcript) as pipeline:
         try:
             async for chunk in capture.stream_chunks():
                 pipeline.raise_if_failed()
@@ -143,6 +151,8 @@ async def _capture(
             for segment in await asyncio.to_thread(detector.finish):
                 _report_speech_segment(segment)
                 pipeline.submit(segment)
+    for sentence in conversation.finish():
+        _report_sentence(sentence)
 
 
 async def _feed_vad(
@@ -169,6 +179,13 @@ def _report_speech_segment(segment: SpeechSegment) -> None:
 def _report_transcript(transcript: TranscriptSegment) -> None:
     print(
         f"[{transcript.start_seconds:.2f}s - {transcript.end_seconds:.2f}s] {transcript.text}",
+        flush=True,
+    )
+
+
+def _report_sentence(sentence: ConversationSentence) -> None:
+    print(
+        f"Sentence [{sentence.start_seconds:.2f}s - {sentence.end_seconds:.2f}s]: {sentence.text}",
         flush=True,
     )
 

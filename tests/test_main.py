@@ -50,7 +50,7 @@ class StubWhisperTranscriber:
         segment: SpeechSegment,
     ) -> tuple[TranscriptSegment, ...]:
         self.segments.append(segment)
-        return (TranscriptSegment(0.0, 1.0, "recognized words"),)
+        return (TranscriptSegment(0.0, 1.0, "Как это работает? Всё понятно."),)
 
 
 class StubOllamaClient:
@@ -119,7 +119,11 @@ def test_main_capture_mode_feeds_vad_and_reports_segments(monkeypatch, caplog, c
     assert transcriber.segments == [segment]
     assert not client.verified
     assert "Detected speech segment from 0.00s to 1.00s" in caplog.text
-    assert "[0.00s - 1.00s] recognized words" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "[0.00s - 1.00s] Как это работает? Всё понятно." in output
+    assert "Sentence [0.00s - 1.00s]: Как это работает?" in output
+    assert "Sentence [0.00s - 1.00s]: Всё понятно." in output
+    assert "Detected question" not in output
 
 
 def test_main_capture_requires_whisper_model_configuration(monkeypatch, caplog) -> None:

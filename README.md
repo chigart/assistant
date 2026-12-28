@@ -43,9 +43,11 @@ when there are multiple outputs. The application fails rather than falling
 back to a microphone or other audio input.
 
 `--capture` runs Silero VAD and whisper.cpp on captured audio. It logs detected
-speech segment timings and prints timestamped transcripts to the terminal. It
-requires `SILERO_VAD_MODEL_PATH` and `WHISPER_BASE_MODEL_PATH`. Transcripts and
-audio are not saved or sent to the LLM.
+speech segment timings, prints timestamped transcripts, and splits recognized
+text into sentences using shared punctuation boundaries (including Russian
+text). Sentence history is bounded and kept in memory only. It requires
+`SILERO_VAD_MODEL_PATH` and `WHISPER_BASE_MODEL_PATH`. Transcripts and audio are
+not saved or sent to the LLM.
 
 The audio VAD component uses Silero's ONNX model with ONNX Runtime on CPU.
 Download the model from the

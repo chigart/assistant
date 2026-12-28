@@ -219,15 +219,16 @@ Do not create all files at the beginning. Add them as implementation reaches eac
 
 ### Phase 8 — Conversation Management
 
-1. Implement chronological conversation history.
-2. Process incoming transcripts.
-3. Identify questions versus statements and filler.
-4. Detect complete questions across multiple transcript segments.
-5. Handle multi-sentence questions and follow-ups.
-6. Implement duplicate question detection.
-7. Limit conversation history and context size.
+1. Process incoming timestamped transcripts.
+2. Split transcript text into sentences using language-neutral punctuation.
+3. Join sentence fragments across transcript segments.
+4. Handle common abbreviations and decimal points without splitting sentences.
+5. Preserve chronological sentence history with bounded entry and character limits.
+6. Flush incomplete sentence fragments on pauses and capture shutdown.
+7. Report sentence boundaries during capture without attempting question detection.
 
-**Result:** Application can identify interviewer questions and maintain conversation context.
+**Result:** Application segments recognized speech into sentences and maintains
+bounded in-memory sentence history. Question identification is not attempted.
 
 ### Phase 9 — Connect Question Detection to LLM
 
