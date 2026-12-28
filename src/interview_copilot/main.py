@@ -37,6 +37,7 @@ from interview_copilot.llm.client import OllamaClient, OllamaError
 from interview_copilot.llm.generator import AnswerGenerator
 from interview_copilot.llm.pipeline import AsyncAnswerPipeline
 from interview_copilot.logging_config import configure_logging
+from interview_copilot.terminal import TerminalOutput
 
 logger = logging.getLogger(__name__)
 
@@ -132,51 +133,62 @@ async def _capture(
     capture = AudioCapture(source_name=config.audio_source)
     detector = VoiceActivityDetector(vad_config)
     transcriber = WhisperTranscriber(transcriber_config)
-    output = _CaptureOutput()
+    output = TerminalOutput()
 
     async with OllamaClient(config) as client:
+        output.status("Checking Ollama model availability.")
         await client.verify_model_available()
         logger.info("Ollama model '%s' is available.", config.ollama_model)
+        output.status("Starting system-audio capture.")
         generator = AnswerGenerator(client, candidate_profile)
-        async with AsyncAnswerPipeline(
-            generator, output.answer_chunk, on_answer_end=output.finish_answer
-        ) as answer_pipeline:
+        try:
+            async with AsyncAnswerPipeline(
+                generator, output.answer_chunk, on_answer_end=output.finish_answer
+            ) as answer_pipeline:
 
-            def submit_sentence(
-                sentence: ConversationSentence,
-                history: tuple[ConversationSentence, ...],
-            ) -> None:
-                output.sentence(sentence)
-                answer_pipeline.submit(
-                    sentence,
-                    tuple(item.text for item in history),
-                )
+                def submit_sentence(
+                    sentence: ConversationSentence,
+                    history: tuple[ConversationSentence, ...],
+                ) -> None:
+                    output.sentence(sentence)
+                    answer_pipeline.submit(
+                        sentence,
+                        tuple(item.text for item in history),
+                    )
 
-            conversation = ConversationManager(on_sentence=submit_sentence)
+                conversation = ConversationManager(on_sentence=submit_sentence)
 
-            def report_transcript(transcript: TranscriptSegment) -> None:
-                output.transcript(transcript)
-                conversation.process(transcript)
+                def report_transcript(transcript: TranscriptSegment) -> None:
+                    conversation.process(transcript)
 
-            chunk_count = 0
-            try:
-                async with AsyncTranscriptionPipeline(transcriber, report_transcript) as pipeline:
-                    try:
-                        async for chunk in capture.stream_chunks():
-                            pipeline.raise_if_failed()
-                            answer_pipeline.raise_if_failed()
-                            chunk_count += 1
-                            if chunk_count % 100 == 0:
-                                logger.debug("Captured %d system-audio chunks.", chunk_count)
-                            for segment in await _feed_vad(detector, chunk):
+                chunk_count = 0
+                capture_reported = False
+                try:
+                    async with AsyncTranscriptionPipeline(
+                        transcriber, report_transcript
+                    ) as pipeline:
+                        try:
+                            async for chunk in capture.stream_chunks():
+                                if not capture_reported:
+                                    output.status("System-audio capture is active.")
+                                    capture_reported = True
+                                pipeline.raise_if_failed()
+                                answer_pipeline.raise_if_failed()
+                                chunk_count += 1
+                                if chunk_count % 100 == 0:
+                                    logger.debug("Captured %d system-audio chunks.", chunk_count)
+                                for segment in await _feed_vad(detector, chunk):
+                                    _report_speech_segment(segment)
+                                    pipeline.submit(segment)
+                        finally:
+                            for segment in await asyncio.to_thread(detector.finish):
                                 _report_speech_segment(segment)
                                 pipeline.submit(segment)
-                    finally:
-                        for segment in await asyncio.to_thread(detector.finish):
-                            _report_speech_segment(segment)
-                            pipeline.submit(segment)
-            finally:
-                conversation.finish()
+                finally:
+                    conversation.finish()
+        finally:
+            output.finish_answer()
+            output.status("Capture stopped.")
 
 
 async def _feed_vad(
@@ -198,41 +210,6 @@ def _report_speech_segment(segment: SpeechSegment) -> None:
         segment.end_sample / SAMPLE_RATE_HZ,
         segment.duration_seconds,
     )
-
-
-class _CaptureOutput:
-    def __init__(self) -> None:
-        self._answer_line_open = False
-
-    def transcript(self, transcript: TranscriptSegment) -> None:
-        self.finish_answer()
-        print(
-            f"[{transcript.start_seconds:.2f}s - {transcript.end_seconds:.2f}s] {transcript.text}",
-            flush=True,
-        )
-
-    def sentence(self, sentence: ConversationSentence) -> None:
-        self.finish_answer()
-        print(
-            f"Sentence [{sentence.start_seconds:.2f}s - {sentence.end_seconds:.2f}s]: "
-            f"{sentence.text}",
-            flush=True,
-        )
-
-    def answer_chunk(self, sentence: ConversationSentence, chunk: str) -> None:
-        if not self._answer_line_open:
-            sys.stdout.write(
-                f"Answer [{sentence.start_seconds:.2f}s - {sentence.end_seconds:.2f}s]: "
-            )
-            self._answer_line_open = True
-        sys.stdout.write(chunk)
-        sys.stdout.flush()
-
-    def finish_answer(self) -> None:
-        if self._answer_line_open:
-            sys.stdout.write("\n")
-            sys.stdout.flush()
-            self._answer_line_open = False
 
 
 def _check_vad(config: VadConfig) -> None:

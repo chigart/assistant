@@ -43,12 +43,15 @@ when there are multiple outputs. The application fails rather than falling
 back to a microphone or other audio input.
 
 `--capture` runs Silero VAD and whisper.cpp on captured audio. It logs detected
-speech segment timings, prints timestamped transcripts, and splits recognized
-text into sentences using shared punctuation boundaries (including Russian
-text). Each completed sentence is sent to the configured local Ollama model
-with recent conversation history and the optional candidate profile; the model
-decides whether an answer is warranted. There is no local question detector.
-Sentence history is bounded and kept in memory only. Capture requires
+speech segment timings and displays timestamped completed sentences without
+repeating raw transcript text. Generated answers stream to the terminal as
+they arrive; capture status and errors are reported separately from answer
+output. Recognized text is split into sentences using shared punctuation
+boundaries (including Russian text). Each completed sentence is sent to the
+configured local Ollama model with recent conversation history and the
+optional candidate profile; the model decides whether an answer is warranted.
+There is no local question detector. Sentence history is bounded and kept in
+memory only. Capture requires
 `SILERO_VAD_MODEL_PATH`, `WHISPER_BASE_MODEL_PATH`, and an available configured
 Ollama model. Audio stays local to VAD and transcription; only sentence text,
 conversation context, and the optional profile are sent to Ollama.
