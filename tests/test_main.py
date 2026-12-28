@@ -15,6 +15,7 @@ from interview_copilot.llm.client import ChatMessage, OllamaConnectionError
 from interview_copilot.llm.pipeline import AsyncAnswerPipeline
 from interview_copilot.llm.prompts import OUT_OF_SCOPE_NOTICE, SYSTEM_PROMPT
 from interview_copilot.main import main
+from interview_copilot.terminal import TerminalOutput
 
 
 @pytest.fixture(autouse=True)
@@ -132,11 +133,14 @@ def test_main_capture_mode_feeds_vad_and_reports_segments(
     assert transcriber.segments == [segment]
     assert client.verified
     assert "Detected speech segment from 0.00s to 1.00s" in caplog.text
-    output = capsys.readouterr().out
-    assert "[0.00s - 1.00s] Как это работает? Всё понятно." in output
+    captured = capsys.readouterr()
+    output = captured.out
+    assert "[0.00s - 1.00s] Как это работает? Всё понятно." not in output
     assert "Sentence [0.00s - 1.00s]: Как это работает?" in output
     assert "Sentence [0.00s - 1.00s]: Всё понятно." in output
     assert output.count("Answer [0.00s - 1.00s]: Generated answer") == 2
+    assert "Status: System-audio capture is active." in captured.err
+    assert "Status: Capture stopped." in captured.err
     first_context = client.message_history[0][1].content
     second_context = client.message_history[1][1].content
     assert "Python and PostgreSQL experience" in first_context
@@ -229,18 +233,22 @@ def test_capture_submits_evicted_sentences_with_only_prior_context(monkeypatch, 
     capsys.readouterr()
 
 
-def test_capture_output_keeps_streamed_answer_separate_from_transcripts(capsys) -> None:
-    output = main_module._CaptureOutput()
+def test_terminal_output_separates_streamed_answer_from_sentences(capsys) -> None:
+    output = TerminalOutput()
     sentence = ConversationSentence(0.0, 1.0, "Question?")
     output.answer_chunk(sentence, "First ")
     assert capsys.readouterr().out == "Answer [0.00s - 1.00s]: First "
 
-    output.transcript(TranscriptSegment(1.0, 2.0, "Another sentence."))
+    output.status("Still generating.")
+    output.sentence(ConversationSentence(1.0, 2.0, "Another sentence."))
     output.answer_chunk(sentence, "second")
-    output.finish_answer()
-    assert capsys.readouterr().out == (
-        "\n[1.00s - 2.00s] Another sentence.\nAnswer [0.00s - 1.00s]: second\n"
+    output.answer_finished()
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "\nSentence [1.00s - 2.00s]: Another sentence.\n"
+        "Answer (continued) [0.00s - 1.00s]: second\n"
     )
+    assert captured.err == "Status: Still generating.\n"
 
 
 def test_main_capture_requires_whisper_model_configuration(monkeypatch, caplog) -> None:
