@@ -59,6 +59,27 @@ def test_pipeline_drops_oldest_pending_segment_and_drains_in_fifo_order(caplog) 
     assert "dropped 1 oldest queued speech segments" in caplog.text
 
 
+def test_pipeline_stays_bounded_under_sustained_input(caplog) -> None:
+    async def process_sustained_input() -> list[int]:
+        transcriber = StubTranscriber(block_first=True)
+        async with AsyncTranscriptionPipeline(
+            transcriber,
+            lambda _transcript: None,
+            queue_size=8,
+        ) as pipeline:
+            pipeline.submit(_segment(0))
+            await transcriber.started.wait()
+            for index in range(1, 1_001):
+                pipeline.submit(SpeechSegment(index, index + 1, b""))
+            transcriber.release.set()
+        return [segment.start_sample for segment in transcriber.segments]
+
+    processed = asyncio.run(process_sustained_input())
+
+    assert processed == [0, *range(993, 1_001)]
+    assert "dropped 900 oldest queued speech segments" in caplog.text
+
+
 def test_pipeline_surfaces_transcription_failure() -> None:
     class FailingTranscriber:
         async def transcribe(

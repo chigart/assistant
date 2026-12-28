@@ -150,6 +150,91 @@ def test_main_capture_mode_feeds_vad_and_reports_segments(
     assert "Detected question" not in output
 
 
+def test_capture_continues_transcribing_while_answer_generation_is_blocked(
+    monkeypatch,
+    capsys,
+) -> None:
+    answer_started = asyncio.Event()
+    release_answer = asyncio.Event()
+    capture_exhausted = asyncio.Event()
+    second_segment_transcribed = asyncio.Event()
+
+    class ContinuousAudioCapture:
+        def __init__(self, source_name: str | None = None) -> None:
+            pass
+
+        async def stream_chunks(self):
+            yield b"first"
+            await answer_started.wait()
+            yield b"second"
+            capture_exhausted.set()
+
+    class TwoSegmentDetector:
+        def __init__(self) -> None:
+            self.segment_index = 0
+
+        def feed(self, _audio: bytes) -> tuple[SpeechSegment, ...]:
+            start_sample = self.segment_index * 16_000
+            self.segment_index += 1
+            return (SpeechSegment(start_sample, start_sample + 16_000, b"pcm"),)
+
+        def finish(self) -> tuple[SpeechSegment, ...]:
+            return ()
+
+    class RecordingTranscriber:
+        async def transcribe(
+            self,
+            segment: SpeechSegment,
+        ) -> tuple[TranscriptSegment, ...]:
+            if segment.start_sample == 16_000:
+                second_segment_transcribed.set()
+            return (
+                TranscriptSegment(
+                    segment.start_sample / 16_000,
+                    segment.end_sample / 16_000,
+                    f"Question {segment.start_sample}?",
+                ),
+            )
+
+    class BlockingAnswerGenerator:
+        def __init__(self, _client: object, _candidate_profile: str | None) -> None:
+            pass
+
+        async def stream_answer(
+            self,
+            _question: str,
+            _conversation_history: Sequence[str] = (),
+        ) -> AsyncIterator[str]:
+            answer_started.set()
+            await release_answer.wait()
+            yield "Generated answer"
+
+    monkeypatch.setattr(main_module, "AudioCapture", ContinuousAudioCapture)
+    monkeypatch.setattr(main_module, "VoiceActivityDetector", lambda _: TwoSegmentDetector())
+    monkeypatch.setattr(main_module, "WhisperTranscriber", lambda _: RecordingTranscriber())
+    monkeypatch.setattr(main_module, "AnswerGenerator", BlockingAnswerGenerator)
+    replace_client(monkeypatch, StubOllamaClient())
+
+    async def run_capture() -> None:
+        capture_task = asyncio.create_task(
+            main_module._capture(AppConfig(), VadConfig(), TranscriberConfig())
+        )
+        try:
+            await asyncio.wait_for(capture_exhausted.wait(), timeout=1)
+            await asyncio.wait_for(second_segment_transcribed.wait(), timeout=1)
+            assert not capture_task.done()
+        finally:
+            release_answer.set()
+        await capture_task
+
+    asyncio.run(run_capture())
+
+    output = capsys.readouterr().out
+    assert "Question 0?" in output
+    assert "Question 16000?" in output
+    assert output.count("Generated answer") == 2
+
+
 def test_capture_flushes_sentence_fragment_when_stream_raises(
     monkeypatch,
     capsys,
