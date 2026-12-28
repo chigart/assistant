@@ -6,6 +6,7 @@ from interview_copilot.conversation import (
     MAX_HISTORY_CHARACTERS,
     MAX_HISTORY_ENTRIES,
     ConversationManager,
+    ConversationSentence,
 )
 
 
@@ -124,6 +125,27 @@ def test_repeated_sentences_are_preserved() -> None:
     assert [sentence.text for sentence in conversation.history] == [
         "Всё готово.",
         "Всё готово.",
+    ]
+
+
+def test_sentence_callback_receives_only_chronologically_prior_history() -> None:
+    events: list[tuple[str, tuple[str, ...]]] = []
+
+    def on_sentence(
+        sentence: ConversationSentence, history: tuple[ConversationSentence, ...]
+    ) -> None:
+        events.append((sentence.text, tuple(item.text for item in history)))
+
+    conversation = ConversationManager(on_sentence=on_sentence)
+    conversation.process(_transcript(10.0, 11.0, "Later."))
+    conversation.process(_transcript(0.0, 1.0, "Earlier."))
+    conversation.process(_transcript(12.0, 13.0, "Final fragment"))
+    conversation.finish()
+
+    assert events == [
+        ("Later.", ()),
+        ("Earlier.", ()),
+        ("Final fragment", ("Earlier.", "Later.")),
     ]
 
 

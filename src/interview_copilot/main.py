@@ -132,32 +132,31 @@ async def _capture(
     capture = AudioCapture(source_name=config.audio_source)
     detector = VoiceActivityDetector(vad_config)
     transcriber = WhisperTranscriber(transcriber_config)
-    conversation = ConversationManager()
+    output = _CaptureOutput()
 
     async with OllamaClient(config) as client:
         await client.verify_model_available()
         logger.info("Ollama model '%s' is available.", config.ollama_model)
         generator = AnswerGenerator(client, candidate_profile)
-        async with AsyncAnswerPipeline(generator, _report_answer) as answer_pipeline:
+        async with AsyncAnswerPipeline(
+            generator, output.answer_chunk, on_answer_end=output.finish_answer
+        ) as answer_pipeline:
 
-            def submit_sentence(sentence: ConversationSentence) -> None:
-                history = conversation.history
-                sentence_index = next(
-                    (index for index, item in enumerate(history) if item is sentence),
-                    None,
-                )
-                if sentence_index is None:
-                    raise RuntimeError("Completed sentence is missing from conversation history")
+            def submit_sentence(
+                sentence: ConversationSentence,
+                history: tuple[ConversationSentence, ...],
+            ) -> None:
+                output.sentence(sentence)
                 answer_pipeline.submit(
                     sentence,
-                    tuple(item.text for item in history[:sentence_index]),
+                    tuple(item.text for item in history),
                 )
 
+            conversation = ConversationManager(on_sentence=submit_sentence)
+
             def report_transcript(transcript: TranscriptSegment) -> None:
-                _report_transcript(transcript)
-                for sentence in conversation.process(transcript):
-                    _report_sentence(sentence)
-                    submit_sentence(sentence)
+                output.transcript(transcript)
+                conversation.process(transcript)
 
             chunk_count = 0
             try:
@@ -177,9 +176,7 @@ async def _capture(
                             _report_speech_segment(segment)
                             pipeline.submit(segment)
             finally:
-                for sentence in conversation.finish():
-                    _report_sentence(sentence)
-                    submit_sentence(sentence)
+                conversation.finish()
 
 
 async def _feed_vad(
@@ -203,25 +200,39 @@ def _report_speech_segment(segment: SpeechSegment) -> None:
     )
 
 
-def _report_transcript(transcript: TranscriptSegment) -> None:
-    print(
-        f"[{transcript.start_seconds:.2f}s - {transcript.end_seconds:.2f}s] {transcript.text}",
-        flush=True,
-    )
+class _CaptureOutput:
+    def __init__(self) -> None:
+        self._answer_line_open = False
 
+    def transcript(self, transcript: TranscriptSegment) -> None:
+        self.finish_answer()
+        print(
+            f"[{transcript.start_seconds:.2f}s - {transcript.end_seconds:.2f}s] {transcript.text}",
+            flush=True,
+        )
 
-def _report_sentence(sentence: ConversationSentence) -> None:
-    print(
-        f"Sentence [{sentence.start_seconds:.2f}s - {sentence.end_seconds:.2f}s]: {sentence.text}",
-        flush=True,
-    )
+    def sentence(self, sentence: ConversationSentence) -> None:
+        self.finish_answer()
+        print(
+            f"Sentence [{sentence.start_seconds:.2f}s - {sentence.end_seconds:.2f}s]: "
+            f"{sentence.text}",
+            flush=True,
+        )
 
+    def answer_chunk(self, sentence: ConversationSentence, chunk: str) -> None:
+        if not self._answer_line_open:
+            sys.stdout.write(
+                f"Answer [{sentence.start_seconds:.2f}s - {sentence.end_seconds:.2f}s]: "
+            )
+            self._answer_line_open = True
+        sys.stdout.write(chunk)
+        sys.stdout.flush()
 
-def _report_answer(sentence: ConversationSentence, answer: str) -> None:
-    print(
-        f"Answer [{sentence.start_seconds:.2f}s - {sentence.end_seconds:.2f}s]: {answer}",
-        flush=True,
-    )
+    def finish_answer(self) -> None:
+        if self._answer_line_open:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+            self._answer_line_open = False
 
 
 def _check_vad(config: VadConfig) -> None:

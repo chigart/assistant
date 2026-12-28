@@ -10,7 +10,9 @@ import interview_copilot.main as main_module
 from interview_copilot.audio.transcriber import TranscriptSegment
 from interview_copilot.audio.vad import SpeechSegment
 from interview_copilot.config import AppConfig, TranscriberConfig, VadConfig
+from interview_copilot.conversation import ConversationSentence
 from interview_copilot.llm.client import ChatMessage, OllamaConnectionError
+from interview_copilot.llm.pipeline import AsyncAnswerPipeline
 from interview_copilot.llm.prompts import OUT_OF_SCOPE_NOTICE, SYSTEM_PROMPT
 from interview_copilot.main import main
 
@@ -186,6 +188,59 @@ def test_capture_flushes_sentence_fragment_when_stream_raises(
         asyncio.run(main_module._capture(AppConfig(), VadConfig(), TranscriberConfig()))
 
     assert "Sentence [0.00s - 1.00s]: Незавершённое предложение" in capsys.readouterr().out
+
+
+def test_capture_submits_evicted_sentences_with_only_prior_context(monkeypatch, capsys) -> None:
+    class LongTranscriber:
+        async def transcribe(self, segment: SpeechSegment) -> tuple[TranscriptSegment, ...]:
+            return (
+                TranscriptSegment(0.0, 1.0, "Prior."),
+                TranscriptSegment(1.0, 2.0, " ".join(f"Sentence {i}." for i in range(300))),
+            )
+
+    submitted: list[tuple[str, tuple[str, ...]]] = []
+
+    class RecordingAnswerPipeline(AsyncAnswerPipeline):
+        def submit(
+            self, sentence: ConversationSentence, conversation_history: Sequence[str]
+        ) -> bool:
+            submitted.append((sentence.text, tuple(conversation_history)))
+            return super().submit(sentence, conversation_history)
+
+    monkeypatch.setattr(main_module, "AudioCapture", StubAudioCapture)
+    monkeypatch.setattr(
+        main_module,
+        "VoiceActivityDetector",
+        lambda _config: StubVoiceActivityDetector(segments=(SpeechSegment(0, 16_000, b"pcm"),)),
+    )
+    monkeypatch.setattr(main_module, "WhisperTranscriber", lambda _config: LongTranscriber())
+    monkeypatch.setattr(main_module, "AsyncAnswerPipeline", RecordingAnswerPipeline)
+    replace_client(monkeypatch, StubOllamaClient())
+
+    asyncio.run(main_module._capture(AppConfig(), VadConfig(), TranscriberConfig()))
+
+    assert len(submitted) == 301
+    assert submitted[1] == ("Sentence 0.", ("Prior.",))
+    assert submitted[2] == ("Sentence 1.", ("Prior.", "Sentence 0."))
+    assert submitted[-1][0] == "Sentence 299."
+    assert submitted[-1][1][-1] == "Sentence 298."
+    assert "Sentence 299." not in submitted[-1][1]
+    assert len(submitted[-1][1]) <= 100
+    capsys.readouterr()
+
+
+def test_capture_output_keeps_streamed_answer_separate_from_transcripts(capsys) -> None:
+    output = main_module._CaptureOutput()
+    sentence = ConversationSentence(0.0, 1.0, "Question?")
+    output.answer_chunk(sentence, "First ")
+    assert capsys.readouterr().out == "Answer [0.00s - 1.00s]: First "
+
+    output.transcript(TranscriptSegment(1.0, 2.0, "Another sentence."))
+    output.answer_chunk(sentence, "second")
+    output.finish_answer()
+    assert capsys.readouterr().out == (
+        "\n[1.00s - 2.00s] Another sentence.\nAnswer [0.00s - 1.00s]: second\n"
+    )
 
 
 def test_main_capture_requires_whisper_model_configuration(monkeypatch, caplog) -> None:

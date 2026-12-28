@@ -37,11 +37,14 @@ class AsyncAnswerPipeline:
         generator: _AnswerStreamer,
         on_answer: Callable[[ConversationSentence, str], None],
         queue_size: int = DEFAULT_ANSWER_QUEUE_SIZE,
+        *,
+        on_answer_end: Callable[[], None] | None = None,
     ) -> None:
         if queue_size <= 0:
             raise ValueError("queue_size must be greater than zero")
         self._generator = generator
         self._on_answer = on_answer
+        self._on_answer_end = on_answer_end
         self._queue: asyncio.Queue[_AnswerRequest | None] = asyncio.Queue(maxsize=queue_size)
         self._worker: asyncio.Task[None] | None = None
         self._seen_events: set[tuple[float, float, str]] = set()
@@ -142,14 +145,15 @@ class AsyncAnswerPipeline:
 
     async def _run(self) -> None:
         while (request := await self._queue.get()) is not None:
-            answer = "".join(
-                [
-                    chunk
-                    async for chunk in self._generator.stream_answer(
-                        request.sentence.text,
-                        request.conversation_history,
-                    )
-                ]
-            ).strip()
-            if answer:
-                self._on_answer(request.sentence, answer)
+            emitted = False
+            try:
+                async for chunk in self._generator.stream_answer(
+                    request.sentence.text,
+                    request.conversation_history,
+                ):
+                    if chunk:
+                        emitted = True
+                        self._on_answer(request.sentence, chunk)
+            finally:
+                if emitted and self._on_answer_end is not None:
+                    self._on_answer_end()

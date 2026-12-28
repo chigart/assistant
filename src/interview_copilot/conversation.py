@@ -4,6 +4,7 @@ import math
 import re
 import unicodedata
 from bisect import bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from interview_copilot.audio.transcriber import TranscriptSegment
@@ -37,7 +38,12 @@ class ConversationSentence:
 class ConversationManager:
     """Split transcript text into sentences and retain bounded history."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        on_sentence: Callable[[ConversationSentence, tuple[ConversationSentence, ...]], None]
+        | None = None,
+    ) -> None:
+        self._on_sentence = on_sentence
         self._history: list[ConversationSentence] = []
         self._history_characters = 0
         self._pending_text = ""
@@ -150,6 +156,9 @@ class ConversationManager:
         ):
             removed = self._history.pop(0)
             self._history_characters -= len(removed.text)
+            index -= 1
+        if self._on_sentence is not None:
+            self._on_sentence(item, tuple(self._history[: max(index, 0)]))
 
 
 def _validate_transcript(transcript: TranscriptSegment) -> None:

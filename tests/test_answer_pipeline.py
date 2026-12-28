@@ -64,6 +64,63 @@ def test_pipeline_drops_oldest_pending_sentence_when_queue_is_full() -> None:
     assert asyncio.run(run()) == ["Answer to Current."]
 
 
+def test_pipeline_forwards_chunks_before_generation_finishes() -> None:
+    async def run() -> None:
+        first_chunk = asyncio.Event()
+        continue_stream = asyncio.Event()
+        chunks: list[str] = []
+
+        class StreamingGenerator:
+            async def stream_answer(
+                self,
+                question: str,
+                conversation_history: Sequence[str] = (),
+            ) -> AsyncIterator[str]:
+                yield "First "
+                await continue_stream.wait()
+                yield "second"
+
+        def on_answer(_sentence: ConversationSentence, chunk: str) -> None:
+            chunks.append(chunk)
+            first_chunk.set()
+
+        async with AsyncAnswerPipeline(StreamingGenerator(), on_answer) as pipeline:
+            pipeline.submit(_sentence(0.0, "Question?"), ())
+            try:
+                await asyncio.wait_for(first_chunk.wait(), timeout=1)
+                assert chunks == ["First "]
+            finally:
+                continue_stream.set()
+        assert chunks == ["First ", "second"]
+
+    asyncio.run(run())
+
+
+def test_pipeline_closes_partial_answer_on_failure() -> None:
+    class FailingGenerator:
+        async def stream_answer(
+            self,
+            question: str,
+            conversation_history: Sequence[str] = (),
+        ) -> AsyncIterator[str]:
+            yield "Partial answer"
+            raise TimeoutError("generation timed out")
+
+    output: list[str] = []
+
+    async def run() -> None:
+        async with AsyncAnswerPipeline(
+            FailingGenerator(),
+            lambda _sentence, chunk: output.append(chunk),
+            on_answer_end=lambda: output.append("<end>"),
+        ) as pipeline:
+            pipeline.submit(_sentence(0.0, "Question?"), ())
+
+    with pytest.raises(TimeoutError, match="generation timed out"):
+        asyncio.run(run())
+    assert output == ["Partial answer", "<end>"]
+
+
 def test_pipeline_surfaces_generation_failure() -> None:
     class FailingGenerator:
         async def stream_answer(
