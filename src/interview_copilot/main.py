@@ -137,22 +137,24 @@ async def _capture(
             _report_sentence(sentence)
 
     chunk_count = 0
-    async with AsyncTranscriptionPipeline(transcriber, report_transcript) as pipeline:
-        try:
-            async for chunk in capture.stream_chunks():
-                pipeline.raise_if_failed()
-                chunk_count += 1
-                if chunk_count % 100 == 0:
-                    logger.debug("Captured %d system-audio chunks.", chunk_count)
-                for segment in await _feed_vad(detector, chunk):
+    try:
+        async with AsyncTranscriptionPipeline(transcriber, report_transcript) as pipeline:
+            try:
+                async for chunk in capture.stream_chunks():
+                    pipeline.raise_if_failed()
+                    chunk_count += 1
+                    if chunk_count % 100 == 0:
+                        logger.debug("Captured %d system-audio chunks.", chunk_count)
+                    for segment in await _feed_vad(detector, chunk):
+                        _report_speech_segment(segment)
+                        pipeline.submit(segment)
+            finally:
+                for segment in await asyncio.to_thread(detector.finish):
                     _report_speech_segment(segment)
                     pipeline.submit(segment)
-        finally:
-            for segment in await asyncio.to_thread(detector.finish):
-                _report_speech_segment(segment)
-                pipeline.submit(segment)
-    for sentence in conversation.finish():
-        _report_sentence(sentence)
+    finally:
+        for sentence in conversation.finish():
+            _report_sentence(sentence)
 
 
 async def _feed_vad(

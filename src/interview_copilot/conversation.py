@@ -64,7 +64,7 @@ class ConversationManager:
         ):
             detected.extend(self._finish_pending())
 
-        text = _limit_text(transcript.text.strip())
+        text = transcript.text.strip()
         pending_before = self._pending_text
         separator = " " if pending_before and text else ""
         combined = f"{pending_before}{separator}{text}"
@@ -215,8 +215,8 @@ def _is_abbreviation_period(text: str, match: re.Match[str]) -> bool:
     if token == "т" and re.match(r"\s*[декп]\.", following, re.IGNORECASE):
         return True
     if re.search(r"\b(?:e\.g|i\.e)$", prefix):
-        return not next_word[0].isupper()
-    if len(token) == 1 and next_word[0].isupper():
+        return True
+    if len(token) == 1 and token.isalpha() and next_word[0].isupper():
         return True
     if token in {"mr", "mrs", "ms", "dr", "prof"}:
         return True

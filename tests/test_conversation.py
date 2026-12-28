@@ -41,6 +41,32 @@ def test_splits_english_sentences_without_splitting_title_or_decimal() -> None:
     ]
 
 
+def test_splits_full_transcript_before_limiting_individual_sentences() -> None:
+    conversation = ConversationManager()
+    text = " ".join(f"Sentence {index}." for index in range(300))
+
+    sentences = conversation.process(_transcript(0.0, 3.0, text))
+
+    assert len(sentences) == 300
+    assert sentences[0].text == "Sentence 0."
+    assert sentences[-1].text == "Sentence 299."
+    assert len(conversation.history) == MAX_HISTORY_ENTRIES
+    assert conversation.history[-1].text == "Sentence 299."
+
+
+@pytest.mark.parametrize("abbreviation", ("e.g.", "i.e."))
+def test_keeps_latin_abbreviation_attached_before_uppercase_word(abbreviation: str) -> None:
+    conversation = ConversationManager()
+
+    sentences = conversation.process(
+        _transcript(0.0, 2.0, f"Use {abbreviation} Python for this task.")
+    )
+
+    assert [sentence.text for sentence in sentences] == [
+        f"Use {abbreviation} Python for this task."
+    ]
+
+
 def test_handles_common_russian_abbreviations_and_sentence_ends() -> None:
     conversation = ConversationManager()
 
