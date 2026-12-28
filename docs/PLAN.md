@@ -38,10 +38,10 @@ A single modular asynchronous Python application. Ollama runs as a separate loca
 1. **AudioCapture** — captures system audio through the PipeWire monitor source. Never uses the microphone.
 2. **VAD** — detects speech segments using Silero VAD.
 3. **Transcriber** — converts speech into timestamped text using whisper.cpp.
-4. **ConversationManager** — maintains chronological conversation history, identifies questions and follow-ups, and removes duplicates.
-5. **AnswerGenerator** — builds prompts using the candidate profile, interview question and conversation context.
+4. **ConversationManager** — splits transcripts into sentences and maintains bounded chronological conversation history.
+5. **AnswerGenerator** — submits each new sentence, candidate profile and recent conversation context to Ollama, which decides whether an interview answer is warranted.
 6. **OllamaClient** — communicates with the local Ollama API, streams generated answers and handles inference errors.
-7. **TerminalOutput** — displays detected questions, generated answers and application status.
+7. **TerminalOutput** — displays completed sentences, generated answers and application status.
 8. **Application** — manages lifecycle, asynchronous tasks, bounded queues and graceful shutdown.
 
 ### Data flow
@@ -71,7 +71,7 @@ Transcripts
 ConversationManager
      |
      v
-Question Detection
+Completed Sentences + Conversation History
      |
      v
 AnswerGenerator
@@ -230,21 +230,22 @@ Do not create all files at the beginning. Add them as implementation reaches eac
 **Result:** Application segments recognized speech into sentences and maintains
 bounded in-memory sentence history. Question identification is not attempted.
 
-### Phase 9 — Connect Question Detection to LLM
+### Phase 9 — Connect Sentence Detection to LLM
 
-1. Connect detected questions to AnswerGenerator.
-2. Pass candidate profile and relevant conversation history.
-3. Generate answers through Ollama.
-4. Handle follow-up questions using previous context.
-5. Prevent duplicate inference requests.
-6. Handle cancellation, timeouts and generation failures.
+1. Connect each completed sentence to AnswerGenerator without local question detection.
+2. Pass the candidate profile and bounded recent conversation history.
+3. Let Ollama decide whether the sentence or a follow-up warrants an answer; suppress the explicit no-answer response.
+4. Generate answers through Ollama while keeping capture and transcription responsive.
+5. Use a bounded sequential answer queue and drop its oldest pending sentence when full.
+6. Prevent duplicate inference for the same timestamped sentence event while preserving repeated speech at different times.
+7. Handle cancellation, timeouts, generation failures and graceful shutdown.
 
-**Result:** Interview questions automatically trigger answer generation.
+**Result:** Each completed sentence is evaluated by Ollama with context; interview answers are generated when warranted without local question detection.
 
 ### Phase 10 — Terminal Interface
 
-1. Display detected questions.
-2. Display generated answers as they stream.
+1. Display completed sentences and generated answers.
+2. Stream generated answers as they arrive.
 3. Format output for readability.
 4. Display application status and errors.
 5. Avoid flooding the terminal with partial transcripts.

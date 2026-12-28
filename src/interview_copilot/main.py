@@ -35,9 +35,12 @@ from interview_copilot.config import (
 from interview_copilot.conversation import ConversationManager, ConversationSentence
 from interview_copilot.llm.client import OllamaClient, OllamaError
 from interview_copilot.llm.generator import AnswerGenerator
+from interview_copilot.llm.pipeline import AsyncAnswerPipeline
 from interview_copilot.logging_config import configure_logging
 
 logger = logging.getLogger(__name__)
+
+CONVERSATION_CONTEXT_RESERVE_TOKENS = 1_024
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -68,9 +71,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("question must not be empty")
 
     try:
-        config = (
-            load_capture_config() if arguments.capture or arguments.check_vad else load_config()
-        )
+        config = load_capture_config() if arguments.check_vad else load_config()
         configure_logging(config)
         vad_config = load_vad_config() if arguments.capture or arguments.check_vad else None
         transcriber_config = load_transcriber_config() if arguments.capture else None
@@ -79,10 +80,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 config.candidate_profile_path,
                 max_bytes=candidate_profile_max_bytes(
                     config.ollama_num_ctx,
-                    config.ollama_num_predict,
+                    config.ollama_num_predict
+                    + (CONVERSATION_CONTEXT_RESERVE_TOKENS if arguments.capture else 0),
                 ),
             )
-            if arguments.question is not None
+            if arguments.question is not None or arguments.capture
             else None
         )
     except ValueError as error:
@@ -97,7 +99,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if arguments.capture:
             assert vad_config is not None
             assert transcriber_config is not None
-            asyncio.run(_capture(config, vad_config, transcriber_config))
+            asyncio.run(_capture(config, vad_config, transcriber_config, candidate_profile))
             return 0
         return asyncio.run(_run(config, arguments.question, candidate_profile))
     except AudioCaptureError as error:
@@ -125,36 +127,56 @@ async def _capture(
     config: AppConfig,
     vad_config: VadConfig,
     transcriber_config: TranscriberConfig,
+    candidate_profile: str | None = None,
 ) -> None:
     capture = AudioCapture(source_name=config.audio_source)
     detector = VoiceActivityDetector(vad_config)
     transcriber = WhisperTranscriber(transcriber_config)
-    conversation = ConversationManager()
+    output = _CaptureOutput()
 
-    def report_transcript(transcript: TranscriptSegment) -> None:
-        _report_transcript(transcript)
-        for sentence in conversation.process(transcript):
-            _report_sentence(sentence)
+    async with OllamaClient(config) as client:
+        await client.verify_model_available()
+        logger.info("Ollama model '%s' is available.", config.ollama_model)
+        generator = AnswerGenerator(client, candidate_profile)
+        async with AsyncAnswerPipeline(
+            generator, output.answer_chunk, on_answer_end=output.finish_answer
+        ) as answer_pipeline:
 
-    chunk_count = 0
-    try:
-        async with AsyncTranscriptionPipeline(transcriber, report_transcript) as pipeline:
+            def submit_sentence(
+                sentence: ConversationSentence,
+                history: tuple[ConversationSentence, ...],
+            ) -> None:
+                output.sentence(sentence)
+                answer_pipeline.submit(
+                    sentence,
+                    tuple(item.text for item in history),
+                )
+
+            conversation = ConversationManager(on_sentence=submit_sentence)
+
+            def report_transcript(transcript: TranscriptSegment) -> None:
+                output.transcript(transcript)
+                conversation.process(transcript)
+
+            chunk_count = 0
             try:
-                async for chunk in capture.stream_chunks():
-                    pipeline.raise_if_failed()
-                    chunk_count += 1
-                    if chunk_count % 100 == 0:
-                        logger.debug("Captured %d system-audio chunks.", chunk_count)
-                    for segment in await _feed_vad(detector, chunk):
-                        _report_speech_segment(segment)
-                        pipeline.submit(segment)
+                async with AsyncTranscriptionPipeline(transcriber, report_transcript) as pipeline:
+                    try:
+                        async for chunk in capture.stream_chunks():
+                            pipeline.raise_if_failed()
+                            answer_pipeline.raise_if_failed()
+                            chunk_count += 1
+                            if chunk_count % 100 == 0:
+                                logger.debug("Captured %d system-audio chunks.", chunk_count)
+                            for segment in await _feed_vad(detector, chunk):
+                                _report_speech_segment(segment)
+                                pipeline.submit(segment)
+                    finally:
+                        for segment in await asyncio.to_thread(detector.finish):
+                            _report_speech_segment(segment)
+                            pipeline.submit(segment)
             finally:
-                for segment in await asyncio.to_thread(detector.finish):
-                    _report_speech_segment(segment)
-                    pipeline.submit(segment)
-    finally:
-        for sentence in conversation.finish():
-            _report_sentence(sentence)
+                conversation.finish()
 
 
 async def _feed_vad(
@@ -178,18 +200,39 @@ def _report_speech_segment(segment: SpeechSegment) -> None:
     )
 
 
-def _report_transcript(transcript: TranscriptSegment) -> None:
-    print(
-        f"[{transcript.start_seconds:.2f}s - {transcript.end_seconds:.2f}s] {transcript.text}",
-        flush=True,
-    )
+class _CaptureOutput:
+    def __init__(self) -> None:
+        self._answer_line_open = False
 
+    def transcript(self, transcript: TranscriptSegment) -> None:
+        self.finish_answer()
+        print(
+            f"[{transcript.start_seconds:.2f}s - {transcript.end_seconds:.2f}s] {transcript.text}",
+            flush=True,
+        )
 
-def _report_sentence(sentence: ConversationSentence) -> None:
-    print(
-        f"Sentence [{sentence.start_seconds:.2f}s - {sentence.end_seconds:.2f}s]: {sentence.text}",
-        flush=True,
-    )
+    def sentence(self, sentence: ConversationSentence) -> None:
+        self.finish_answer()
+        print(
+            f"Sentence [{sentence.start_seconds:.2f}s - {sentence.end_seconds:.2f}s]: "
+            f"{sentence.text}",
+            flush=True,
+        )
+
+    def answer_chunk(self, sentence: ConversationSentence, chunk: str) -> None:
+        if not self._answer_line_open:
+            sys.stdout.write(
+                f"Answer [{sentence.start_seconds:.2f}s - {sentence.end_seconds:.2f}s]: "
+            )
+            self._answer_line_open = True
+        sys.stdout.write(chunk)
+        sys.stdout.flush()
+
+    def finish_answer(self) -> None:
+        if self._answer_line_open:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+            self._answer_line_open = False
 
 
 def _check_vad(config: VadConfig) -> None:
