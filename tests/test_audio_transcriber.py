@@ -122,6 +122,23 @@ def test_transcriber_passes_configured_russian_language(monkeypatch, tmp_path) -
     assert commands[0][commands[0].index("--language") + 1] == "ru"
 
 
+@pytest.mark.parametrize(("use_gpu", "expects_no_gpu"), ((False, True), (True, False)))
+def test_transcriber_selects_cpu_or_gpu_execution(
+    monkeypatch,
+    tmp_path,
+    use_gpu: bool,
+    expects_no_gpu: bool,
+) -> None:
+    commands = _set_cli(monkeypatch, {"transcription": []})
+    transcriber = WhisperTranscriber(_config(tmp_path, use_gpu=use_gpu))
+
+    asyncio.run(transcriber.transcribe(SpeechSegment(0, 1, b"\x00\x00")))
+
+    assert ("--no-gpu" in commands[0]) is expects_no_gpu
+    if use_gpu:
+        assert commands[0][commands[0].index("--device") + 1] == "0"
+
+
 @pytest.mark.parametrize(
     "model_name",
     ("ggml-base.en.bin", "ggml-base.en-q5_0.bin"),

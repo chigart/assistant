@@ -108,7 +108,7 @@ class WhisperTranscriber:
         with tempfile.TemporaryDirectory(prefix="interview-copilot-whisper-output-") as directory:
             output_prefix = Path(directory) / "transcription"
             output_path = output_prefix.with_suffix(".json")
-            command = (
+            command = [
                 self._config.executable,
                 "--model",
                 model_path,
@@ -120,8 +120,11 @@ class WhisperTranscriber:
                 "--no-prints",
                 "--language",
                 self._language,
-                "--no-gpu",
-            )
+            ]
+            if self._config.use_gpu:
+                command.extend(("--device", "0"))
+            else:
+                command.append("--no-gpu")
             try:
                 process = await asyncio.create_subprocess_exec(
                     *command,

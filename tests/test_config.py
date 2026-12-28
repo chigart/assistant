@@ -113,6 +113,21 @@ def test_load_transcriber_config_reads_model_paths_and_defaults() -> None:
     assert config.small_model_path == "/models/ggml-small.en.bin"
     assert config.timeout_seconds == 120
     assert config.language == "en"
+    assert config.use_gpu is False
+
+
+def test_load_transcriber_config_reads_gpu_execution_setting() -> None:
+    assert (
+        load_transcriber_config(
+            {"WHISPER_BASE_MODEL_PATH": "base.bin", "WHISPER_USE_GPU": "true"}
+        ).use_gpu
+        is True
+    )
+
+
+def test_load_transcriber_config_rejects_invalid_gpu_setting() -> None:
+    with pytest.raises(ValueError, match="WHISPER_USE_GPU"):
+        load_transcriber_config({"WHISPER_BASE_MODEL_PATH": "base.bin", "WHISPER_USE_GPU": "maybe"})
 
 
 def test_load_transcriber_config_reads_language() -> None:

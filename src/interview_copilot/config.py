@@ -155,6 +155,7 @@ class TranscriberConfig:
     small_model_path: str | None = None
     timeout_seconds: float = 120.0
     language: str = "en"
+    use_gpu: bool = False
 
 
 def load_config(environ: Mapping[str, str] | None = None) -> AppConfig:
@@ -206,6 +207,7 @@ def load_transcriber_config(environ: Mapping[str, str] | None = None) -> Transcr
         small_model_path=environment.get("WHISPER_SMALL_MODEL_PATH", "").strip() or None,
         timeout_seconds=_read_float(environment, "WHISPER_TIMEOUT_SECONDS", 120.0),
         language=environment.get("WHISPER_LANGUAGE", "en").strip().lower(),
+        use_gpu=_read_bool(environment, "WHISPER_USE_GPU", False),
     )
     validate_transcriber_config(config)
     return config

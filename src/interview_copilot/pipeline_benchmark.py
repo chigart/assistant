@@ -26,6 +26,12 @@ from interview_copilot.audio.transcriber import (
     WhisperTranscriber,
 )
 from interview_copilot.audio.vad import SpeechSegment, VoiceActivityDetector
+from interview_copilot.benchmark_accuracy import (
+    TranscriptAccuracy,
+    load_reference_transcript,
+    score_transcript,
+    validate_reference_transcript,
+)
 from interview_copilot.benchmark_resources import ResourceSampler as _ResourceSampler
 from interview_copilot.benchmark_resources import ResourceSummary
 from interview_copilot.config import (
@@ -82,6 +88,7 @@ class ModelBenchmark:
     transcription_per_segment: TimingSummary
     sentence_processing: TimingSummary
     answer_timings: tuple[AnswerTiming, ...]
+    accuracy: TranscriptAccuracy | None
     transcript_text: str = field(repr=False, compare=False)
 
 
@@ -100,6 +107,7 @@ class PipelineBenchmark:
     speech_segment_count: int
     vad_speech_seconds: float
     whisper_language: str
+    whisper_use_gpu: bool
     models: tuple[ModelBenchmark, ...]
     transcript_similarity_percent: float | None
     total_seconds: float
@@ -205,6 +213,7 @@ async def _benchmark_model(
     *,
     ollama_client: OllamaClient | None,
     max_answers: int,
+    reference_text: str | None,
 ) -> ModelBenchmark:
     transcriber = WhisperTranscriber(
         replace(transcriber_config, base_model_path=model_path),
@@ -266,6 +275,11 @@ async def _benchmark_model(
         transcription_per_segment=_summarize(transcription_times),
         sentence_processing=_summarize(sentence_processing_times),
         answer_timings=(tuple(answer_streamer.timings) if answer_streamer is not None else ()),
+        accuracy=(
+            score_transcript(reference_text, transcript_text)
+            if reference_text is not None
+            else None
+        ),
         transcript_text=transcript_text,
     )
 
@@ -279,6 +293,7 @@ async def run_pipeline_benchmark(
     model_selection: str = "both",
     max_answers: int = DEFAULT_MAX_ANSWERS,
     chunk_duration_ms: int = CHUNK_DURATION_MS,
+    reference_text: str | None = None,
 ) -> PipelineBenchmark:
     """Run the local audio pipeline and return aggregate metrics without transcript output."""
 
@@ -288,6 +303,8 @@ async def run_pipeline_benchmark(
         raise ValueError("max_answers must not be negative")
     if max_answers and app_config is None:
         raise ValueError("app_config is required when max_answers is greater than zero")
+    if reference_text is not None:
+        validate_reference_transcript(reference_text)
     validate_vad_config(vad_config)
     audio_path = Path(audio_path)
 
@@ -330,6 +347,7 @@ async def run_pipeline_benchmark(
                             speech_segments,
                             ollama_client=client if index == 0 else None,
                             max_answers=max_answers if index == 0 else 0,
+                            reference_text=reference_text,
                         )
                     )
         else:
@@ -344,6 +362,7 @@ async def run_pipeline_benchmark(
                         speech_segments,
                         ollama_client=None,
                         max_answers=0,
+                        reference_text=reference_text,
                     )
                 )
 
@@ -366,6 +385,7 @@ async def run_pipeline_benchmark(
         speech_segment_count=len(speech_segments),
         vad_speech_seconds=sum(segment.duration_seconds for segment in speech_segments),
         whisper_language=transcriber_config.language,
+        whisper_use_gpu=transcriber_config.use_gpu,
         models=tuple(models),
         transcript_similarity_percent=transcript_similarity,
         total_seconds=time.perf_counter() - started_at,
@@ -413,6 +433,7 @@ def format_report(result: PipelineBenchmark) -> str:
             f"finish {_format_seconds(result.vad_finalize_seconds)}"
         ),
         f"Whisper language: {result.whisper_language}",
+        f"Whisper requested execution: {'GPU' if result.whisper_use_gpu else 'CPU'}",
     ]
     for model in result.models:
         lines.append(
@@ -424,6 +445,12 @@ def format_report(result: PipelineBenchmark) -> str:
             f"sentence-processing total "
             f"{_format_seconds(model.sentence_processing.total_seconds)}"
         )
+        if model.accuracy is not None:
+            lines.append(
+                f"Whisper {model.model_name} accuracy vs reference: "
+                f"WER {model.accuracy.word_error_rate:.1%}, "
+                f"CER {model.accuracy.character_error_rate:.1%}"
+            )
         if model.answer_timings:
             first_tokens = [
                 timing.first_token_seconds
@@ -490,6 +517,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Measure local VAD, Whisper, and capped Ollama performance on a WAV file."
     )
     parser.add_argument("audio", type=Path, help="Uncompressed 16 kHz mono 16-bit PCM WAV.")
+    parser.add_argument(
+        "--reference",
+        type=Path,
+        help="Local plain-text or timestamped transcript used to calculate WER and CER.",
+    )
     parser.add_argument("--whisper-model", choices=("base", "small", "both"), default="both")
     parser.add_argument("--max-answers", type=int, default=DEFAULT_MAX_ANSWERS)
     parser.add_argument("--chunk-ms", type=int, default=CHUNK_DURATION_MS)
@@ -521,6 +553,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         validate_vad_config(vad_config)
         transcriber_config = load_transcriber_config()
+        reference_text = (
+            load_reference_transcript(arguments.reference)
+            if arguments.reference is not None
+            else None
+        )
         app_config = (
             replace(
                 load_config(),
@@ -547,6 +584,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 model_selection=arguments.whisper_model,
                 max_answers=arguments.max_answers,
                 chunk_duration_ms=arguments.chunk_ms,
+                reference_text=reference_text,
             )
         )
     except (OllamaError, OSError, RuntimeError, TranscriptionError, ValueError) as error:

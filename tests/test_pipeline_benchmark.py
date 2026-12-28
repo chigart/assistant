@@ -95,17 +95,21 @@ def test_pipeline_benchmark_caps_answers_and_never_renders_transcript_text(
             AppConfig(),
             model_selection="base",
             max_answers=1,
+            reference_text="Private question follow up.",
         )
     )
     report = benchmark_module.format_report(result)
 
     assert result.models[0].sentence_count == 2
+    assert result.models[0].accuracy == benchmark_module.TranscriptAccuracy(0.0, 0.0)
     assert len(result.models[0].answer_timings) == 1
     assert answers == ["Private question?"]
     assert "visible-answer requests 1/1" in report
     assert "Private question" not in report
     assert "Private answer" not in report
     assert "Follow-up" not in report
+    assert "WER 0.0%, CER 0.0%" in report
+    assert "Whisper requested execution: CPU" in report
 
 
 def test_timing_summary_handles_empty_and_percentile_values() -> None:
